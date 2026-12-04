@@ -1,9 +1,11 @@
 package org.debs.kalog
 
+import android.Manifest
 import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -19,9 +21,11 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import org.debs.kalog.feature.chat.presentation.platform.AndroidChatPlatformBridge
+import org.debs.kalog.sync.ChatSyncScheduler
 
 class MainActivity : FragmentActivity() {
     private lateinit var deviceCredentialLauncher: ActivityResultLauncher<Intent>
+    private lateinit var notificationPermissionLauncher: ActivityResultLauncher<String>
     private var contentShown = false
     private var protectedDeviceContentShown = false
 
@@ -39,6 +43,9 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         AndroidChatPlatformBridge.register(this)
 
+        notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            // The worker remains best-effort even when notification permission is denied.
+        }
         deviceCredentialLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == RESULT_OK) {
                 showAppContent(protectedDeviceLockAvailable = true)
@@ -134,6 +141,8 @@ class MainActivity : FragmentActivity() {
         setContent {
             App(protectedDeviceLockAvailable = protectedDeviceLockAvailable)
         }
+        requestNotificationPermissionIfNeeded()
+        ChatSyncScheduler.schedule(this)
         if (showReducedProtectionWarning) {
             window.decorView.post {
                 if (!isFinishing && !isDestroyed) {
@@ -150,6 +159,17 @@ class MainActivity : FragmentActivity() {
     private fun isDeviceSecure(): Boolean {
         val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         return keyguardManager.isDeviceSecure
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun appLockTitle(): String = getString(R.string.app_lock_title)

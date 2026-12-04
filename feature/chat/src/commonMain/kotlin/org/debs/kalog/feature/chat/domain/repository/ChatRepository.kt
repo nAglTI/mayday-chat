@@ -2,6 +2,7 @@ package org.debs.kalog.feature.chat.domain.repository
 
 import kotlinx.coroutines.flow.Flow
 import org.debs.kalog.feature.chat.domain.model.ChatAttachment
+import org.debs.kalog.feature.chat.domain.model.ChatSyncOutcome
 import org.debs.kalog.feature.chat.domain.model.ChatParticipant
 import org.debs.kalog.feature.chat.domain.model.ChatThread
 import org.debs.kalog.feature.chat.domain.model.PreparedChatAttachment
@@ -10,6 +11,8 @@ interface ChatRepository {
     suspend fun startSession()
 
     suspend fun runSyncLoop()
+
+    suspend fun syncOnceForNotifications(): ChatSyncOutcome = ChatSyncOutcome.Failed()
 
     suspend fun getCurrentUserId(): String?
 

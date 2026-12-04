@@ -1,0 +1,43 @@
+DROP TABLE IF EXISTS chat_messages;
+DROP TABLE IF EXISTS chat_threads;
+
+CREATE TABLE chat_threads (
+    local_id TEXT NOT NULL PRIMARY KEY,
+    remote_id_ciphertext TEXT NOT NULL,
+    title_ciphertext TEXT NOT NULL,
+    subtitle_ciphertext TEXT NOT NULL,
+    avatar_initials_ciphertext TEXT NOT NULL,
+    avatar_accent_ciphertext TEXT NOT NULL,
+    unread_count INTEGER NOT NULL,
+    chat_type_ciphertext TEXT NOT NULL,
+    invitation_status_ciphertext TEXT NOT NULL
+);
+
+CREATE TABLE chat_messages (
+    local_id TEXT NOT NULL PRIMARY KEY,
+    thread_local_id TEXT NOT NULL REFERENCES chat_threads(local_id) ON DELETE CASCADE,
+    remote_id_ciphertext TEXT NOT NULL,
+    sender_ciphertext TEXT,
+    encrypted_chunks_json_ciphertext TEXT NOT NULL,
+    timestamp_ciphertext TEXT NOT NULL,
+    is_service INTEGER NOT NULL,
+    is_mine INTEGER,
+    delivery_status_ciphertext TEXT,
+    position INTEGER NOT NULL,
+    message_type_ciphertext TEXT NOT NULL,
+    from_user_id_ciphertext TEXT,
+    to_user_id_ciphertext TEXT
+);
+
+CREATE INDEX chat_messages_thread_position_index
+ON chat_messages(thread_local_id, position);
+
+CREATE TABLE chat_sync_state (
+    key TEXT NOT NULL PRIMARY KEY,
+    value_ciphertext TEXT NOT NULL
+);
+
+CREATE TABLE chat_notification_events (
+    event_key TEXT NOT NULL PRIMARY KEY,
+    notified_at_ciphertext TEXT NOT NULL
+);

@@ -145,7 +145,7 @@ class OfflineFirstChatRepositoryJvmTest {
     }
 
     @Test
-    fun refreshChatMessages_appendsNewerHistoryMessagesWithoutWaitingForPoll() = runBlocking {
+    fun refreshChatMessages_appendsNewerPolledMessagesWithoutReloadingHistory() = runBlocking {
         val chatId = "chat-1"
         val localDataSource = FakeChatLocalDataSource()
         val keyStore = FakeChatKeyStore()
@@ -176,8 +176,12 @@ class OfflineFirstChatRepositoryJvmTest {
                     ),
                 ),
             ),
-            historyByOffset = mapOf(
-                0 to listOf(missedMessage, initialMessage),
+            historyByOffset = emptyMap(),
+            pollResults = listOf(
+                RemotePolledMessages(
+                    messages = listOf(missedMessage),
+                    timestamp = messageTimestamp(2),
+                ),
             ),
         )
         val repository = createRepository(
@@ -196,11 +200,12 @@ class OfflineFirstChatRepositoryJvmTest {
 
         assertTrue(refreshed)
         assertEquals(listOf("1", "2"), messageIds)
-        assertEquals(listOf(0), remoteDataSource.historyCalls)
+        assertEquals(emptyList(), remoteDataSource.historyCalls)
+        assertTrue(remoteDataSource.pollSinceCalls.isNotEmpty())
     }
 
     @Test
-    fun syncLoop_catchesUpKnownChatsWhileLongPollIsStillBlocked() = runBlocking {
+    fun syncLoop_doesNotFetchHistoryWhileLongPollIsBlocked() = runBlocking {
         val chatId = "chat-1"
         val localDataSource = FakeChatLocalDataSource()
         val keyStore = FakeChatKeyStore()
@@ -231,9 +236,7 @@ class OfflineFirstChatRepositoryJvmTest {
                     ),
                 ),
             ),
-            historyByOffset = mapOf(
-                0 to listOf(missedMessage, initialMessage),
-            ),
+            historyByOffset = emptyMap(),
         )
         remoteDataSource.blockNextPoll()
         val repository = createRepository(
@@ -245,12 +248,28 @@ class OfflineFirstChatRepositoryJvmTest {
         val syncJob = launch { repository.runSyncLoop() }
         remoteDataSource.awaitBlockedPollStarted()
 
+        delay(100)
+        assertEquals(emptyList(), remoteDataSource.historyCalls)
+        assertEquals(
+            listOf("1"),
+            localDataSource.observeThreads().value
+                .first { thread -> thread.id == chatId }
+                .messages
+                .map(LocalChatMessage::id),
+        )
+
+        remoteDataSource.releaseBlockedPoll(
+            RemotePolledMessages(
+                messages = listOf(missedMessage),
+                timestamp = messageTimestamp(2),
+            ),
+        )
         withTimeout(1_000.milliseconds) {
             localDataSource.observeThreads()
                 .map { threads -> threads.firstOrNull { thread -> thread.id == chatId }?.messages?.map(LocalChatMessage::id) }
                 .first { ids -> ids == listOf("1", "2") }
         }
-        syncJob.cancel()
+        syncJob.cancelAndJoin()
     }
 
     @Test
@@ -1655,15 +1674,19 @@ class OfflineFirstChatRepositoryJvmTest {
                     ),
                 ),
             ),
-            historyByOffset = mapOf(
-                0 to listOf(
-                    remoteMessage(
-                        chatId = chatId,
-                        index = 2,
-                        createdAt = messageTimestamp(2),
-                        fromUserId = "user-1",
-                        toUserId = "user-1",
-                    ).copy(chunks = listOf(payloadJson)),
+            historyByOffset = emptyMap(),
+            pollResults = listOf(
+                RemotePolledMessages(
+                    messages = listOf(
+                        remoteMessage(
+                            chatId = chatId,
+                            index = 2,
+                            createdAt = messageTimestamp(2),
+                            fromUserId = "user-1",
+                            toUserId = "user-1",
+                        ).copy(chunks = listOf(payloadJson)),
+                    ),
+                    timestamp = messageTimestamp(2),
                 ),
             ),
         )

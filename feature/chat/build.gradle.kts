@@ -37,6 +37,7 @@ kotlin {
         }
         commonMain.dependencies {
             implementation(projects.core.crypto)
+            implementation(projects.core.database)
             implementation(projects.core.network)
             implementation(projects.core.preferences)
             implementation(libs.androidx.lifecycle.runtime.compose)
@@ -62,6 +63,7 @@ kotlin {
         }
         jvmTest.dependencies {
             implementation(libs.kotlin.testJunit)
+            implementation(libs.sqldelight.sqlite.driver)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.client.mock)
             implementation(libs.ktor.serialization.kotlinx.json)

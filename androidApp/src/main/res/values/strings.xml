@@ -5,4 +5,9 @@
     <string name="app_lock_unavailable_message">Set up a secure screen lock to open Mayday Chat.</string>
     <string name="reduced_protection_title">Device lock is disabled</string>
     <string name="reduced_protection_message">Mayday Chat opened without system authentication because this device has no secure screen lock. Account access, backup import, UUID registration, and key generation are disabled until you set up a PIN, pattern, password, or biometric unlock in system settings.</string>
+    <string name="notification_channel_chat_messages">Chat messages</string>
+    <string name="notification_channel_chat_messages_description">Private notifications about new messages and chat invitations.</string>
+    <string name="notification_new_message">New message</string>
+    <string name="notification_new_messages">New messages</string>
+    <string name="notification_chat_invitation">New chat invitation</string>
 </resources>

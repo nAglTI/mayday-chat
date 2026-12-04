@@ -249,6 +249,7 @@ internal fun ChatTopBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    ChatHeaderSyncState(state.syncState)
                 }
             }
             if (state.canInviteUsers) {
@@ -270,6 +271,37 @@ internal fun ChatTopBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChatHeaderSyncState(syncState: ChatSyncUiState) {
+    when (syncState) {
+        ChatSyncUiState.Idle -> Unit
+        ChatSyncUiState.Refreshing -> Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.5.dp,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = stringResource(Res.string.syncing_messages),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        ChatSyncUiState.Offline -> Text(
+            text = stringResource(Res.string.chat_offline),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -73,6 +73,8 @@
     <string name="voice_recording_unavailable">Запись голоса недоступна.</string>
     <string name="scroll_to_bottom">Прокрутить вниз</string>
     <string name="loading_older_messages">Загружаем старые сообщения...</string>
+    <string name="syncing_messages">Обновление...</string>
+    <string name="chat_offline">Нет сети</string>
     <string name="copy_text">Копировать текст</string>
     <string name="play_video">Воспроизвести видео</string>
     <string name="image">Изображение</string>

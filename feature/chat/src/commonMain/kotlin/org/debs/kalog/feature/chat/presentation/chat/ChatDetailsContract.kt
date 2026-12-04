@@ -25,6 +25,7 @@ data class ChatDetailsUiState(
     val isLoadingMoreMessages: Boolean = false,
     val invitationStatus: InvitationStatus = InvitationStatus.None,
     val isProcessingInvitation: Boolean = false,
+    val syncState: ChatSyncUiState = ChatSyncUiState.Idle,
 ) {
     val canSend: Boolean
         get() = (draft.isNotBlank() || pendingAttachments.isNotEmpty()) &&
@@ -80,4 +81,10 @@ sealed interface ChatDetailsEffect {
     data class ShowError(val message: UiText) : ChatDetailsEffect
 
     data class ShowMessage(val message: UiText) : ChatDetailsEffect
+}
+
+enum class ChatSyncUiState {
+    Idle,
+    Refreshing,
+    Offline,
 }

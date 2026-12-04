@@ -100,7 +100,6 @@ class ChatDetailsViewModel(
         viewModelScope.launch {
             try {
                 openChatUseCase(chatId)
-                loadMoreMessages()
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Throwable) {
@@ -139,11 +138,13 @@ class ChatDetailsViewModel(
         refreshMessagesJob = viewModelScope.launch {
             while (true) {
                 try {
+                    _state.update { it.copy(syncState = ChatSyncUiState.Refreshing) }
                     refreshChatMessagesUseCase(chatId)
+                    _state.update { it.copy(syncState = ChatSyncUiState.Idle) }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Throwable) {
-                    // The main sync loop handles transient network recovery.
+                    _state.update { it.copy(syncState = ChatSyncUiState.Offline) }
                 }
                 delay(RECENT_MESSAGE_REFRESH_INTERVAL_MS.milliseconds)
             }

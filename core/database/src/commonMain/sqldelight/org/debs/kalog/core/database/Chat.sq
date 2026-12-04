@@ -1,26 +1,42 @@
 CREATE TABLE chat_threads (
-    id TEXT NOT NULL PRIMARY KEY,
-    title TEXT NOT NULL,
-    subtitle TEXT NOT NULL,
-    avatar_initials TEXT NOT NULL,
-    avatar_accent TEXT NOT NULL,
+    local_id TEXT NOT NULL PRIMARY KEY,
+    remote_id_ciphertext TEXT NOT NULL,
+    title_ciphertext TEXT NOT NULL,
+    subtitle_ciphertext TEXT NOT NULL,
+    avatar_initials_ciphertext TEXT NOT NULL,
+    avatar_accent_ciphertext TEXT NOT NULL,
     unread_count INTEGER NOT NULL,
-    chat_type TEXT NOT NULL
+    chat_type_ciphertext TEXT NOT NULL,
+    invitation_status_ciphertext TEXT NOT NULL
 );
 
 CREATE TABLE chat_messages (
-    id TEXT NOT NULL PRIMARY KEY,
-    chat_id TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
-    sender TEXT,
-    body TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
+    local_id TEXT NOT NULL PRIMARY KEY,
+    thread_local_id TEXT NOT NULL REFERENCES chat_threads(local_id) ON DELETE CASCADE,
+    remote_id_ciphertext TEXT NOT NULL,
+    sender_ciphertext TEXT,
+    encrypted_chunks_json_ciphertext TEXT NOT NULL,
+    timestamp_ciphertext TEXT NOT NULL,
     is_service INTEGER NOT NULL,
     is_mine INTEGER,
-    delivery_status TEXT,
+    delivery_status_ciphertext TEXT,
     position INTEGER NOT NULL,
-    message_type TEXT NOT NULL,
-    from_user_id TEXT,
-    to_user_id TEXT
+    message_type_ciphertext TEXT NOT NULL,
+    from_user_id_ciphertext TEXT,
+    to_user_id_ciphertext TEXT
+);
+
+CREATE INDEX chat_messages_thread_position_index
+ON chat_messages(thread_local_id, position);
+
+CREATE TABLE chat_sync_state (
+    key TEXT NOT NULL PRIMARY KEY,
+    value_ciphertext TEXT NOT NULL
+);
+
+CREATE TABLE chat_notification_events (
+    event_key TEXT NOT NULL PRIMARY KEY,
+    notified_at_ciphertext TEXT NOT NULL
 );
 
 selectThreadCount:
@@ -31,67 +47,76 @@ selectAllThreads:
 SELECT *
 FROM chat_threads;
 
-selectMessagesByChat:
+selectMessagesByThreadLocalId:
 SELECT *
 FROM chat_messages
-WHERE chat_id = ?
+WHERE thread_local_id = ?
 ORDER BY position ASC;
 
-selectNextMessagePosition:
-SELECT COALESCE(MAX(position), 0)
-FROM chat_messages;
-
-selectMessageCountByChat:
+selectMessageCountByThreadLocalId:
 SELECT COUNT(*)
 FROM chat_messages
-WHERE chat_id = ?;
+WHERE thread_local_id = ?;
 
-selectMinMessagePositionByChat:
+selectMinMessagePositionByThreadLocalId:
 SELECT COALESCE(MIN(position), 0)
 FROM chat_messages
-WHERE chat_id = ?;
+WHERE thread_local_id = ?;
 
-selectMaxMessagePositionByChat:
+selectMaxMessagePositionByThreadLocalId:
 SELECT COALESCE(MAX(position), 0)
 FROM chat_messages
-WHERE chat_id = ?;
-
-selectMessageById:
-SELECT *
-FROM chat_messages
-WHERE id = ?;
+WHERE thread_local_id = ?;
 
 insertThread:
 INSERT OR REPLACE INTO chat_threads(
-    id,
-    title,
-    subtitle,
-    avatar_initials,
-    avatar_accent,
+    local_id,
+    remote_id_ciphertext,
+    title_ciphertext,
+    subtitle_ciphertext,
+    avatar_initials_ciphertext,
+    avatar_accent_ciphertext,
     unread_count,
-    chat_type
-) VALUES (?, ?, ?, ?, ?, ?, ?);
+    chat_type_ciphertext,
+    invitation_status_ciphertext
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 insertMessage:
 INSERT OR REPLACE INTO chat_messages(
-    id,
-    chat_id,
-    sender,
-    body,
-    timestamp,
+    local_id,
+    thread_local_id,
+    remote_id_ciphertext,
+    sender_ciphertext,
+    encrypted_chunks_json_ciphertext,
+    timestamp_ciphertext,
     is_service,
     is_mine,
-    delivery_status,
+    delivery_status_ciphertext,
     position,
-    message_type,
-    from_user_id,
-    to_user_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    message_type_ciphertext,
+    from_user_id_ciphertext,
+    to_user_id_ciphertext
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 markChatOpened:
 UPDATE chat_threads
 SET unread_count = 0
-WHERE id = ?;
+WHERE local_id = ?;
+
+incrementUnreadCount:
+UPDATE chat_threads
+SET unread_count = unread_count + ?
+WHERE local_id = ?;
+
+updateChatTitle:
+UPDATE chat_threads
+SET title_ciphertext = ?
+WHERE local_id = ?;
+
+updateInvitationStatus:
+UPDATE chat_threads
+SET invitation_status_ciphertext = ?
+WHERE local_id = ?;
 
 deleteAllMessages:
 DELETE FROM chat_messages;
@@ -99,10 +124,34 @@ DELETE FROM chat_messages;
 deleteAllThreads:
 DELETE FROM chat_threads;
 
-deleteMessagesByChat:
-DELETE FROM chat_messages
-WHERE chat_id = ?;
+deleteAllSyncState:
+DELETE FROM chat_sync_state;
 
-deleteThreadById:
+deleteAllNotificationEvents:
+DELETE FROM chat_notification_events;
+
+deleteMessagesByThreadLocalId:
+DELETE FROM chat_messages
+WHERE thread_local_id = ?;
+
+deleteThreadByLocalId:
 DELETE FROM chat_threads
-WHERE id = ?;
+WHERE local_id = ?;
+
+upsertSyncState:
+INSERT OR REPLACE INTO chat_sync_state(key, value_ciphertext)
+VALUES (?, ?);
+
+selectSyncState:
+SELECT value_ciphertext
+FROM chat_sync_state
+WHERE key = ?;
+
+insertNotificationEvent:
+INSERT OR REPLACE INTO chat_notification_events(event_key, notified_at_ciphertext)
+VALUES (?, ?);
+
+selectNotificationEvent:
+SELECT notified_at_ciphertext
+FROM chat_notification_events
+WHERE event_key = ?;

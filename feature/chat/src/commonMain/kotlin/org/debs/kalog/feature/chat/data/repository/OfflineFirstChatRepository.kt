@@ -2,16 +2,13 @@ package org.debs.kalog.feature.chat.data.repository
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -46,7 +43,10 @@ import org.debs.kalog.feature.chat.data.remote.ServiceMessageData
 import org.debs.kalog.feature.chat.domain.model.ChatAttachment
 import org.debs.kalog.feature.chat.domain.model.ChatAttachmentEncryptionSpec
 import org.debs.kalog.feature.chat.domain.model.ChatAttachmentPart
+import org.debs.kalog.feature.chat.domain.model.ChatInvitationNotification
+import org.debs.kalog.feature.chat.domain.model.ChatNotificationMessage
 import org.debs.kalog.feature.chat.domain.model.ChatParticipant
+import org.debs.kalog.feature.chat.domain.model.ChatSyncOutcome
 import org.debs.kalog.feature.chat.domain.model.ChatType
 import org.debs.kalog.feature.chat.domain.model.DeliveryStatus
 import org.debs.kalog.feature.chat.domain.model.PreparedChatAttachment
@@ -92,7 +92,6 @@ internal class OfflineFirstChatRepository(
     private val paginationStates = MutableStateFlow<Map<String, MessagePaginationState>>(emptyMap())
     private var sessionStarted = false
     internal var lastPollTimestamp: String? = null
-    private var lastKnownChatsCatchUpAt: TimeMark? = null
     private val syncLoopJob = MutableStateFlow<Job?>(null)
     private val syncEnabled = MutableStateFlow(true)
     private val nicknameVersion = MutableStateFlow(0)
@@ -109,6 +108,7 @@ internal class OfflineFirstChatRepository(
             if (sessionStarted) return
 
             try {
+                localDataSource.loadPersisted()
                 restoreLastPollTimestamp()
                 bootstrapSession()
                 sessionStarted = true
@@ -126,29 +126,21 @@ internal class OfflineFirstChatRepository(
         syncLoopJob.value = loopJob
 
         try {
-            coroutineScope {
-                val catchUpJob = launch { runKnownChatsCatchUpLoop() }
+            while (currentCoroutineContext().isActive && syncEnabled.value) {
+                val pollStartedAt = TimeSource.Monotonic.markNow()
                 try {
-                    while (currentCoroutineContext().isActive && syncEnabled.value) {
-                        val pollStartedAt = TimeSource.Monotonic.markNow()
-                        try {
-                            startSession()
-                            ensureUserSession()
-                            applyPolledMessages(
-                                remoteDataSource.pollMessages(
-                                    since = lastPollTimestamp ?: MIN_POLL_TIMESTAMP,
-                                ),
-                            )
-                            catchUpKnownChatsIfNeeded()
-                            throttleSuccessfulPollIteration(pollStartedAt)
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (_: Throwable) {
-                            delay(CHAT_SYNC_RETRY_DELAY_MS)
-                        }
-                    }
-                } finally {
-                    catchUpJob.cancelAndJoin()
+                    startSession()
+                    ensureUserSession()
+                    applyPolledMessages(
+                        remoteDataSource.pollMessages(
+                            since = lastPollTimestamp ?: MIN_POLL_TIMESTAMP,
+                        ),
+                    )
+                    throttleSuccessfulPollIteration(pollStartedAt)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Throwable) {
+                    delay(CHAT_SYNC_RETRY_DELAY_MS)
                 }
             }
         } finally {
@@ -172,7 +164,6 @@ internal class OfflineFirstChatRepository(
         }
         sessionStarted = false
         lastPollTimestamp = null
-        lastKnownChatsCatchUpAt = null
         paginationStates.value = emptyMap()
         deleteStoredPrivateKeys(localDataSource.observeThreads().value.map(LocalChatThread::id))
         localDataSource.clearAll()
@@ -251,101 +242,25 @@ internal class OfflineFirstChatRepository(
         startSession()
         ensureUserSession()
 
-        if (chatKeyStore.participantsFor(chatId).isEmpty()) {
-            syncChat(chatId, skipKeyRegistration = true)
-        }
-        if (!ensureChatKeyRegistered(chatId)) return false
-        val history = remoteDataSource.getMessageHistory(
-            chatId = chatId,
-            offset = 0,
-            limit = DEFAULT_MESSAGES_PAGE_SIZE,
+        val beforeMessageIds = localDataSource.observeThreads().value
+            .firstOrNull { thread -> thread.id == chatId }
+            ?.messages
+            ?.mapTo(mutableSetOf(), LocalChatMessage::id)
+            .orEmpty()
+
+        applyPolledMessages(
+            remoteDataSource.pollMessages(
+                since = lastPollTimestamp ?: MIN_POLL_TIMESTAMP,
+            ),
         )
-        if (history.isEmpty()) return false
 
-        val thread = localDataSource.observeThreads().value.firstOrNull { it.id == chatId } ?: return false
-        val existingMessageIds = thread.messages.mapTo(mutableSetOf(), LocalChatMessage::id)
-        val latestLocalTimestamp = latestTimestamp(
-            thread.messages
-                .filterNot { message -> message.id.isLocalEchoMessageId() }
-                .map(LocalChatMessage::timestamp),
-        )
-        val recentMessages = normalizeMessagesOldestFirst(history)
-            .filter { message -> message.id !in existingMessageIds }
-            .filter { message ->
-                latestLocalTimestamp == null ||
-                    isSameOrNewerTimestamp(message.createdAt, latestLocalTimestamp)
-            }
-        if (recentMessages.isEmpty()) return false
+        val afterMessageIds = localDataSource.observeThreads().value
+            .firstOrNull { thread -> thread.id == chatId }
+            ?.messages
+            ?.mapTo(mutableSetOf(), LocalChatMessage::id)
+            .orEmpty()
 
-        handleHistoricalNicknameMessages(recentMessages)
-        handleServiceMessages(recentMessages)
-
-        val currentUserId = requireCurrentUserId()
-        val senderIds = recentMessages.map(RemoteMessage::fromUserId)
-            .filter { userId -> userId != currentUserId }
-            .toSet()
-        val chatIdsNeedingParticipantRefresh = if (hasMissingKeysForUsers(chatId, senderIds)) {
-            setOf(chatId)
-        } else {
-            emptySet()
-        }
-
-        val nextPosition = localDataSource.nextMessagePosition(chatId)
-        localDataSource.appendMessages(
-            chatId = chatId,
-            messages = recentMessages.mapIndexed { index, message ->
-                message.toLocal(
-                    currentUserId = currentUserId,
-                    position = nextPosition + index,
-                )
-            },
-        )
-        refreshParticipantsSafely(chatIdsNeedingParticipantRefresh)
-        if (chatPreferencesDataSource.currentOpenedChatId() == chatId) {
-            localDataSource.markChatOpened(chatId)
-        }
-        return true
-    }
-
-    private suspend fun catchUpKnownChatsIfNeeded() {
-        val lastCatchUpAt = lastKnownChatsCatchUpAt
-        if (
-            lastCatchUpAt != null &&
-            lastCatchUpAt.elapsedNow() < KNOWN_CHATS_CATCH_UP_INTERVAL_MS.milliseconds
-        ) {
-            return
-        }
-        lastKnownChatsCatchUpAt = TimeSource.Monotonic.markNow()
-
-        val chatIds = localDataSource.observeThreads().value
-            .sortedByDescending(LocalChatThread::lastMessagePosition)
-            .take(KNOWN_CHATS_CATCH_UP_LIMIT)
-            .map(LocalChatThread::id)
-
-        for (chatId in chatIds) {
-            try {
-                refreshChatMessages(chatId)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Throwable) {
-                // Polling and the next catch-up pass can retry transient per-chat failures.
-            }
-        }
-    }
-
-    private suspend fun runKnownChatsCatchUpLoop() {
-        while (currentCoroutineContext().isActive && syncEnabled.value) {
-            try {
-                startSession()
-                ensureUserSession()
-                catchUpKnownChatsIfNeeded()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Throwable) {
-                // Long-poll remains the primary sync path; catch-up retries on its own cadence.
-            }
-            delay(KNOWN_CHATS_CATCH_UP_LOOP_INTERVAL_MS)
-        }
+        return afterMessageIds.any { messageId -> messageId !in beforeMessageIds }
     }
 
     private suspend fun appendLocalEchoMessage(
@@ -1051,6 +966,32 @@ internal class OfflineFirstChatRepository(
                     message.createdAt.takeIf { timestamp -> timestamp.isNotBlank() }
                 },
             )
+        }
+    }
+
+    override suspend fun syncOnceForNotifications(): ChatSyncOutcome {
+        return try {
+            startSession()
+            ensureUserSession()
+            val openedChatId = chatPreferencesDataSource.currentOpenedChatId()
+            val before = notificationSnapshot()
+            applyPolledMessages(
+                remoteDataSource.pollMessages(
+                    since = lastPollTimestamp ?: MIN_POLL_TIMESTAMP,
+                ),
+            )
+            val after = notificationSnapshot()
+            ChatSyncOutcome.Success(
+                newMessages = after.newMessageNotificationsSince(
+                    previous = before,
+                    openedChatId = openedChatId,
+                ),
+                invitations = after.newInvitationNotificationsSince(before),
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            ChatSyncOutcome.Failed(error.message)
         }
     }
 
@@ -1859,6 +1800,19 @@ internal class OfflineFirstChatRepository(
         }
     }
 
+    private fun notificationSnapshot(): SyncNotificationSnapshot {
+        val threads = localDataSource.observeThreads().value
+        return SyncNotificationSnapshot(
+            threads = threads,
+            messageIdsByChatId = threads.associate { thread ->
+                thread.id to thread.messages.mapTo(mutableSetOf(), LocalChatMessage::id)
+            },
+            invitationStatusByChatId = threads.associate { thread ->
+                thread.id to thread.invitationStatus
+            },
+        )
+    }
+
     private suspend fun updateLastPollTimestamp(candidates: Iterable<String>) {
         val latest = latestTimestamp(listOfNotNull(lastPollTimestamp) + candidates)
         if (latest != null && latest != lastPollTimestamp) {
@@ -1896,12 +1850,50 @@ internal class OfflineFirstChatRepository(
 
     private fun String.isSelfChatType(): Boolean = toChatType() == ChatType.Self
 
+    private data class SyncNotificationSnapshot(
+        val threads: List<LocalChatThread>,
+        val messageIdsByChatId: Map<String, Set<String>>,
+        val invitationStatusByChatId: Map<String, String>,
+    ) {
+        fun newMessageNotificationsSince(
+            previous: SyncNotificationSnapshot,
+            openedChatId: String?,
+        ): List<ChatNotificationMessage> {
+            return threads.flatMap { thread ->
+                val previousMessageIds = previous.messageIdsByChatId[thread.id].orEmpty()
+                thread.messages
+                    .filter { message -> message.id !in previousMessageIds }
+                    .filterNot(LocalChatMessage::isService)
+                    .filter { message -> message.isMine != true }
+                    .filter { thread.id != openedChatId }
+                    .map { message ->
+                        ChatNotificationMessage(
+                            chatId = thread.id,
+                            messageId = message.id,
+                            chatTitle = thread.title,
+                        )
+                    }
+            }
+        }
+
+        fun newInvitationNotificationsSince(previous: SyncNotificationSnapshot): List<ChatInvitationNotification> {
+            return threads
+                .filter { thread ->
+                    previous.invitationStatusByChatId[thread.id] != INVITATION_STATUS_PENDING &&
+                        thread.invitationStatus == INVITATION_STATUS_PENDING
+                }
+                .map { thread ->
+                    ChatInvitationNotification(
+                        chatId = thread.id,
+                        chatTitle = thread.title,
+                    )
+                }
+        }
+    }
+
     private companion object {
         private const val CHAT_SYNC_RETRY_DELAY_MS = 5_000L
         private const val MIN_SUCCESSFUL_POLL_INTERVAL_MS = 750L
-        private const val KNOWN_CHATS_CATCH_UP_LOOP_INTERVAL_MS = 1_000L
-        private const val KNOWN_CHATS_CATCH_UP_INTERVAL_MS = 5_000L
-        private const val KNOWN_CHATS_CATCH_UP_LIMIT = 20
         private const val DEFAULT_MESSAGES_PAGE_SIZE = 20
         private const val MIN_POLL_TIMESTAMP = "1970-01-01T00:00:00Z"
         private const val SERVICE_EVENT_USER_ADDED = "user_added"

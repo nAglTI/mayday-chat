@@ -10,7 +10,7 @@ import org.debs.kalog.feature.chat.data.crypto.SettingsChatKeyStore
 import org.debs.kalog.feature.chat.data.cache.ChatAttachmentFileCache
 import org.debs.kalog.feature.chat.data.cache.createChatAttachmentFileCache
 import org.debs.kalog.feature.chat.data.local.ChatLocalDataSource
-import org.debs.kalog.feature.chat.data.local.InMemoryChatLocalDataSource
+import org.debs.kalog.feature.chat.data.local.SqlDelightChatLocalDataSource
 import org.debs.kalog.feature.chat.data.preferences.ChatPreferencesDataSource
 import org.debs.kalog.feature.chat.data.preferences.SettingsChatPreferencesDataSource
 import org.debs.kalog.feature.chat.data.remote.ChatRemoteDataSource
@@ -39,6 +39,7 @@ import org.debs.kalog.feature.chat.domain.usecase.OpenChatUseCase
 import org.debs.kalog.feature.chat.domain.usecase.PrepareChatAttachmentUseCase
 import org.debs.kalog.feature.chat.domain.usecase.RefreshChatMessagesUseCase
 import org.debs.kalog.feature.chat.domain.usecase.RequestChatAttachmentDownloadUseCase
+import org.debs.kalog.feature.chat.domain.usecase.RunBackgroundChatSyncOnceUseCase
 import org.debs.kalog.feature.chat.domain.usecase.RunChatSyncLoopUseCase
 import org.debs.kalog.feature.chat.domain.usecase.SendChatMessageUseCase
 import org.debs.kalog.feature.chat.domain.usecase.SetGroupChatPublicKeyUseCase
@@ -62,7 +63,7 @@ val chatFeatureModule = module {
     single<ChatKeyStore> { SettingsChatKeyStore(get(), get(), get()) }
     single<TransportKeyProvider> { ChatTransportKeyProvider(get()) }
     single { ChatMessageCipher(get(), get()) }
-    single<ChatLocalDataSource> { InMemoryChatLocalDataSource() }
+    single<ChatLocalDataSource> { SqlDelightChatLocalDataSource(get(), get(), get(), get()) }
     single<ChatAttachmentFileCache> { createChatAttachmentFileCache() }
     single { ChatApiService(get(), get(), get()) }
     single<ChatRemoteDataSource> { KtorChatRemoteDataSource(get()) }
@@ -90,6 +91,7 @@ val chatFeatureModule = module {
     factory { PrepareChatAttachmentUseCase(get()) }
     factory { RefreshChatMessagesUseCase(get()) }
     factory { RequestChatAttachmentDownloadUseCase(get()) }
+    factory { RunBackgroundChatSyncOnceUseCase(get()) }
     factory { SendChatMessageUseCase(get()) }
     factory { SetGroupChatPublicKeyUseCase(get()) }
     factory { ChatSessionViewModel(get()) }

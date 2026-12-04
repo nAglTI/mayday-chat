@@ -35,7 +35,7 @@ class JvmDatabaseDriverFactory(
                 connection.columnExists(CHAT_MESSAGES_TABLE, FROM_USER_ID_COLUMN) &&
                 connection.columnExists(CHAT_MESSAGES_TABLE, TO_USER_ID_COLUMN)
             ) {
-                KalogDatabase.Schema.version
+                VERSION_WITH_LEGACY_CHAT_COLUMNS
             } else {
                 LEGACY_SCHEMA_VERSION
             }
@@ -83,6 +83,7 @@ class JvmDatabaseDriverFactory(
 
     private companion object {
         private const val LEGACY_SCHEMA_VERSION = 1L
+        private const val VERSION_WITH_LEGACY_CHAT_COLUMNS = 2L
         private const val CHAT_THREADS_TABLE = "chat_threads"
         private const val CHAT_MESSAGES_TABLE = "chat_messages"
         private const val CHAT_TYPE_COLUMN = "chat_type"

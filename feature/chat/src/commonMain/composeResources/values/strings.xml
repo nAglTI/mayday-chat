@@ -73,6 +73,8 @@
     <string name="voice_recording_unavailable">Voice recording is unavailable.</string>
     <string name="scroll_to_bottom">Scroll to bottom</string>
     <string name="loading_older_messages">Loading older messages...</string>
+    <string name="syncing_messages">Updating...</string>
+    <string name="chat_offline">No connection</string>
     <string name="copy_text">Copy text</string>
     <string name="play_video">Play video</string>
     <string name="image">Image</string>

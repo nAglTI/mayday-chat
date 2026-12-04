@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.StateFlow
 internal interface ChatLocalDataSource {
     fun observeThreads(): StateFlow<List<LocalChatThread>>
 
+    suspend fun loadPersisted() = Unit
+
     suspend fun upsertThreads(threads: List<LocalChatThread>)
 
     suspend fun removeChatsExcept(chatIds: Set<String>)

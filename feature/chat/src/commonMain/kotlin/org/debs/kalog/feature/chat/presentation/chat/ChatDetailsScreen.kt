@@ -1,5 +1,7 @@
 package org.debs.kalog.feature.chat.presentation.chat
 
+import org.debs.kalog.feature.chat.presentation.media.LocalChatProfile
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.Box
@@ -55,6 +57,8 @@ fun ChatDetailsScreen(
     isRecordingVoice: Boolean = false,
     modifier: Modifier = Modifier,
     snackbarHostState: SnackbarHostState? = null,
+    onRooms: (() -> Unit)? = null,
+    onMembers: (() -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     val defaultSnackbarHostState = remember { SnackbarHostState() }
@@ -62,7 +66,7 @@ fun ChatDetailsScreen(
     val hasLoadMoreItem = state.hasMoreMessages || state.isLoadingMoreMessages
     val coroutineScope = rememberCoroutineScope()
     var fullScreenAttachmentId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
-    val currentUserDisplayName = stringResource(Res.string.you)
+    val currentUserDisplayName = LocalChatProfile.current.name
     val fullScreenGallery = remember(state.messages, fullScreenAttachmentId, currentUserDisplayName) {
         val attachmentId = fullScreenAttachmentId ?: return@remember null
         state.messages.firstNotNullOfOrNull { message ->
@@ -272,6 +276,8 @@ fun ChatDetailsScreen(
                 onBack = onBack,
                 onInviteUserClick = onInviteUserClick,
                 onChatInfoClick = onChatInfoClick,
+                onRooms = onRooms,
+                onMembers = onMembers,
             )
         },
         snackbarHost = {
@@ -307,6 +313,7 @@ fun ChatDetailsScreen(
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             MessageList(
                 messages = state.messages,
+                departingFailedIds = state.departingFailedIds,
                 listState = listState,
                 hasLoadMoreItem = hasLoadMoreItem,
                 isLoadingMoreMessages = state.isLoadingMoreMessages,

@@ -29,7 +29,13 @@ kotlin {
     }
 
     sourceSets {
+        val mediaSources = project.file("src/mediaJvmMain/kotlin")
+        val mls = "org.bouncycastle:bcmls-jdk18on:1.87"
+        androidMain.get().kotlin.srcDir(mediaSources)
+        jvmMain.get().kotlin.srcDir(mediaSources)
         androidMain.dependencies {
+            implementation(mls)
+            implementation("io.github.webrtc-sdk:android:150.7871.09@aar")
             implementation(libs.androidx.activity.compose)
             implementation(libs.androidx.core.ktx)
             implementation(libs.media3.exoplayer)
@@ -69,7 +75,16 @@ kotlin {
             implementation(libs.ktor.serialization.kotlinx.json)
         }
         jvmMain.dependencies {
+            implementation(mls)
             implementation(libs.jna.platform)
+            val arch = if (System.getProperty("os.arch") in listOf("arm64", "aarch64")) "aarch64" else "x86_64"
+            val platform = when {
+                isAppleHost -> "macos"
+                System.getProperty("os.name").startsWith("Windows") -> "windows"
+                else -> "linux"
+            }
+            implementation("dev.onvoid.webrtc:webrtc-java:1.0.2") { isTransitive = false }
+            runtimeOnly("dev.onvoid.webrtc:webrtc-java:1.0.2:$platform-$arch") { isTransitive = false }
             implementation("org.openjfx:javafx-base:21.0.5:win")
             implementation("org.openjfx:javafx-graphics:21.0.5:win")
             implementation("org.openjfx:javafx-media:21.0.5:win")

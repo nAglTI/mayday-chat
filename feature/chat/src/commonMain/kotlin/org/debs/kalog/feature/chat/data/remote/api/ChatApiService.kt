@@ -2,6 +2,11 @@ package org.debs.kalog.feature.chat.data.remote.api
 
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.contentType
+import io.ktor.utils.io.readRemaining
+import kotlinx.io.readByteArray
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -12,14 +17,19 @@ import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.Url
+import io.ktor.http.URLProtocol
 import io.ktor.http.content.OutgoingContent
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.debs.kalog.core.network.client.SecureApiClient
+import org.debs.kalog.core.network.client.SignedSessionTransport
 import org.debs.kalog.core.network.config.NetworkEnvironment
-import org.debs.kalog.core.network.logging.debugHttpLog
+import org.debs.kalog.core.network.config.mediaRoomsEnabled
 import org.debs.kalog.core.network.model.SecurePayload
 import org.debs.kalog.core.network.security.NetworkDecryptionResult
 import org.debs.kalog.feature.chat.localization.chatLocalized
@@ -51,11 +61,24 @@ class ChatApiService(
     private val networkEnvironment: NetworkEnvironment,
     private val json: Json,
 ) {
+    internal val sessions = SignedSessionTransport(secureApiClient, networkEnvironment, json)
+
+    internal fun directStunUrl(port: Int): String? {
+        if (port !in 1..65535) return null
+        val url = Url(networkEnvironment.resolveUrl("/api/v1/session/open"))
+        check(url.protocol == URLProtocol.HTTPS)
+        val host = url.host.removeSurrounding("[", "]")
+        val address = if (':' in host) "[$host]" else host
+        return "stun:$address:$port"
+    }
+
     suspend fun start(request: StartRequestDto): StartResponseDto {
-        return postPlainJson(
-            path = "/api/v1/start",
-            request = request,
-        )
+        val response = secureApiClient.httpClient.post(url("/api/v1/start")) {
+            header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            setBody(request)
+        }
+        response.requireSuccess()
+        return json.decodeFromString(response.bodyAsText())
     }
 
     suspend fun getChatList(): List<ChatListItemDto> {
@@ -101,6 +124,16 @@ class ChatApiService(
         )
     }
 
+    suspend fun leavePresence(presenceId: String) {
+        postUnit("/api/v1/chat/presence/leave", buildJsonObject { put("presence_id", presenceId) })
+    }
+
+    internal suspend fun pollDirectory(chatId: String, cursor: String?): String =
+        postEncryptedBody("/api/v1/chat/directory/poll", buildJsonObject {
+            put("chat_id", chatId)
+            if (cursor != null) put("cursor", cursor)
+        }.toString())
+
     suspend fun sendMessages(request: SendMessagesRequestDto) {
         postUnit(
             path = "/api/v1/message/send",
@@ -123,30 +156,11 @@ class ChatApiService(
     }
 
     suspend fun createSelfChat(request: CreateSelfChatRequestDto): CreateSelfChatResultDto {
-        val fullUrl = url("/api/v1/chat/self/create")
-        val requestBody = serializeForLog(request)
-        val transportRequest = secureApiClient.prepareEncryptedRequest(requestBody)
-        logRequest(
-            method = "POST",
-            fullUrl = fullUrl,
-            requestBody = requestBody,
-            transportBody = serializeForLog(transportRequest),
-        )
-        val response = executeLoggedRequest(
-            method = "POST",
-            fullUrl = fullUrl,
-            requestBody = requestBody,
-            transportBody = serializeForLog(transportRequest),
-        ) {
-            secureApiClient.httpClient.post(fullUrl) {
-                header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                setBody(transportRequest)
-            }
-        }
-        return if (response.statusCode == 409) {
+        val response = protectedPost("/api/v1/chat/self/create", json.encodeToString(request))
+        return if (response.status.value == 409) {
             CreateSelfChatResultDto.AlreadyExists
         } else {
-            CreateSelfChatResultDto.Created(response.decodeEncryptedLoggedBody())
+            CreateSelfChatResultDto.Created(response.decodeEncryptedBody())
         }
     }
 
@@ -178,12 +192,51 @@ class ChatApiService(
         )
     }
 
-    suspend fun initAttachmentUpload(): InitAttachmentResponseDto {
-        return postJson(
-            path = "/api/v1/attachment/init",
-            request = EmptyRequestDto,
-        )
+    suspend fun initAttachmentUpload(ttlSeconds: Int = 3600, slotId: String? = null): InitAttachmentResponseDto {
+        val request = buildJsonObject {
+            put("ttl_seconds", ttlSeconds)
+            slotId?.let { put("slot_id", it) }
+        }
+        return postJson("/api/v1/attachment/init", request)
     }
+
+    internal suspend fun registerAttachmentSlot(id: String, publicKey: String) {
+        postUnit("/api/v1/attachment/slot", buildJsonObject {
+            put("id", id)
+            put("public_key", publicKey)
+        })
+    }
+
+    internal suspend fun slotChallenge(id: String): AttachmentSlotChallenge {
+        val response = secureApiClient.httpClient.post(url("/api/v1/attachment/slot/$id/challenge"))
+        response.requireSuccess()
+        return json.decodeFromString(response.bodyAsText())
+    }
+
+    internal suspend fun manageSlot(id: String, action: String, challenge: AttachmentSlotChallenge, file: String?, signature: String) {
+        val response = secureApiClient.httpClient.post(url("/api/v1/attachment/slot/$id/manage")) {
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject {
+                put("action", action)
+                put("nonce", challenge.nonce)
+                put("current", challenge.current)
+                file?.let { put("file", it) }
+                put("signature", signature)
+            }.toString())
+        }
+        if (response.status.value == 404) throw AvatarUploadExpired()
+        response.requireSuccess()
+    }
+
+    internal suspend fun downloadAvatar(id: String, maxBytes: Int): ByteArray =
+        secureApiClient.httpClient.prepareGet(url("/api/v1/attachment/$id")) { attachmentTimeout() }.execute { response ->
+            response.requireSuccess()
+            val length = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+            require(length == null || length in 1..maxBytes.toLong())
+            response.bodyAsChannel().readRemaining(maxBytes.toLong() + 1).readByteArray().also {
+                require(it.size in 1..maxBytes)
+            }
+        }
 
     suspend fun uploadAttachment(
         attachmentId: String,
@@ -192,94 +245,32 @@ class ChatApiService(
         contentType: String? = null,
         onProgress: (bytesSent: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ) {
-        val fullUrl = url("/api/v1/attachment/$attachmentId")
-        logRequest(
-            method = "PUT",
-            fullUrl = fullUrl,
-            requestBody = "<${bytes.size} bytes>",
-        )
-        val response = executeLoggedRequest(
-            method = "PUT",
-            fullUrl = fullUrl,
-            requestBody = "<${bytes.size} bytes>",
-            decryptResponse = false,
-        ) {
-            secureApiClient.httpClient.put(fullUrl) {
-                timeout {
-                    requestTimeoutMillis = maxOf(
-                        networkEnvironment.requestTimeoutMillis,
-                        ATTACHMENT_TRANSFER_TIMEOUT_MS,
-                    )
-                    socketTimeoutMillis = maxOf(
-                        networkEnvironment.socketTimeoutMillis,
-                        ATTACHMENT_TRANSFER_TIMEOUT_MS,
-                    )
-                }
-                header(UPLOAD_TOKEN_HEADER, uploadToken)
-                setBody(
-                    ProgressByteArrayContent(
-                        bytes = bytes,
-                        contentType = contentType.toBinaryContentType(),
-                        onProgress = onProgress,
-                    ),
-                )
-            }
+        val response = secureApiClient.httpClient.put(url("/api/v1/attachment/$attachmentId")) {
+            attachmentTimeout()
+            header(UPLOAD_TOKEN_HEADER, uploadToken)
+            setBody(ProgressByteArrayContent(bytes, contentType.toBinaryContentType(), onProgress))
         }
-        response.throwIfNotSuccessful()
+        response.requireSuccess()
     }
 
-    suspend fun downloadAttachment(
-        attachmentId: String,
-        rangeHeader: String? = null,
-    ): ByteArray {
-        val fullUrl = url("/api/v1/attachment/$attachmentId")
-        logRequest(
-            method = "GET",
-            fullUrl = fullUrl,
-            requestBody = rangeHeader?.let { "Range=$it" },
-        )
-        val response = try {
-            secureApiClient.httpClient.get(fullUrl) {
-                timeout {
-                    requestTimeoutMillis = maxOf(
-                        networkEnvironment.requestTimeoutMillis,
-                        ATTACHMENT_TRANSFER_TIMEOUT_MS,
-                    )
-                    socketTimeoutMillis = maxOf(
-                        networkEnvironment.socketTimeoutMillis,
-                        ATTACHMENT_TRANSFER_TIMEOUT_MS,
-                    )
-                }
-                if (rangeHeader != null) {
-                    header(HttpHeaders.Range, rangeHeader)
-                }
-            }
-        } catch (error: Throwable) {
-            logFailure(
-                method = "GET",
-                fullUrl = fullUrl,
-                requestBody = rangeHeader?.let { "Range=$it" },
-                error = error,
-            )
-            throw error
+    suspend fun downloadAttachment(attachmentId: String, rangeHeader: String? = null): ByteArray {
+        val response = secureApiClient.httpClient.get(url("/api/v1/attachment/$attachmentId")) {
+            attachmentTimeout()
+            rangeHeader?.let { header(HttpHeaders.Range, it) }
         }
-
-        if (response.status.value !in 200..299) {
-            val responseBody = runCatching { response.bodyAsText() }
-                .getOrElse { error ->
-                    chatLocalized(
-                        en = "<failed to read response body: ${error.message.orEmpty()}>",
-                        ru = "<не удалось прочитать тело ответа: ${error.message.orEmpty()}>",
-                    )
-                }
-            error("HTTP ${response.status.value} ${response.status.description}: $responseBody")
-        }
-
+        response.requireSuccess()
         return response.bodyAsBytes()
     }
 
+    private fun HttpRequestBuilder.attachmentTimeout() = timeout {
+        requestTimeoutMillis = maxOf(networkEnvironment.requestTimeoutMillis, ATTACHMENT_TRANSFER_TIMEOUT_MS)
+        socketTimeoutMillis = maxOf(networkEnvironment.socketTimeoutMillis, ATTACHMENT_TRANSFER_TIMEOUT_MS)
+    }
+
     private fun url(path: String): String {
-        return networkEnvironment.resolveUrl(path)
+        val target = Url(networkEnvironment.resolveUrl(path))
+        require(target.protocol == URLProtocol.HTTPS) { "An HTTPS connection is required." }
+        return target.toString()
     }
 
     private suspend inline fun <reified Request : Any, reified Response : Any> postJson(
@@ -287,270 +278,70 @@ class ChatApiService(
         request: Request,
         noinline requestConfig: HttpRequestBuilder.() -> Unit = {},
     ): Response {
-        val fullUrl = url(path)
-        val requestBody = serializeForLog(request)
-        val transportRequest = secureApiClient.prepareEncryptedRequest(requestBody)
-        logRequest(
-            method = "POST",
-            fullUrl = fullUrl,
-            requestBody = requestBody,
-            transportBody = serializeForLog(transportRequest),
-        )
-        val response = executeLoggedRequest(
-            method = "POST",
-            fullUrl = fullUrl,
-            requestBody = requestBody,
-            transportBody = serializeForLog(transportRequest),
-        ) {
-            secureApiClient.httpClient.post(fullUrl) {
-                header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                setBody(transportRequest)
-                requestConfig()
-            }
-        }
-        return response.decodeEncryptedLoggedBody()
-    }
-
-    private suspend inline fun <reified Request : Any, reified Response : Any> postPlainJson(
-        path: String,
-        request: Request,
-    ): Response {
-        val fullUrl = url(path)
-        val requestBody = serializeForLog(request)
-        logRequest(
-            method = "POST",
-            fullUrl = fullUrl,
-            requestBody = requestBody,
-        )
-        val response = executeLoggedRequest(
-            method = "POST",
-            fullUrl = fullUrl,
-            requestBody = requestBody,
-            decryptResponse = false,
-        ) {
-            secureApiClient.httpClient.post(fullUrl) {
-                header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                setBody(request)
-            }
-        }
-        return response.decodePlainLoggedBody()
+        val response = protectedPost(path, json.encodeToString(request), requestConfig = requestConfig)
+        return response.decodeEncryptedBody()
     }
 
     private suspend inline fun <reified Request : Any> postUnit(
         path: String,
         request: Request,
     ) {
-        val fullUrl = url(path)
-        val requestBody = serializeForLog(request)
-        val transportRequest = secureApiClient.prepareEncryptedRequest(requestBody)
-        logRequest(
-            method = "POST",
-            fullUrl = fullUrl,
-            requestBody = requestBody,
-            transportBody = serializeForLog(transportRequest),
-        )
-        val response = executeLoggedRequest(
-            method = "POST",
-            fullUrl = fullUrl,
-            requestBody = requestBody,
-            transportBody = serializeForLog(transportRequest),
-        ) {
-            secureApiClient.httpClient.post(fullUrl) {
-                header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                setBody(transportRequest)
+        val response = protectedPost(path, json.encodeToString(request))
+        response.requireSuccess()
+    }
+
+    internal suspend fun mediaPost(path: String, body: String, live: Boolean = false): String {
+        check(mediaRoomsEnabled) { "Media rooms are disabled in this build." }
+        return postEncryptedBody(path, body, live)
+    }
+
+    private suspend fun postEncryptedBody(path: String, body: String, live: Boolean = false): String {
+        val response = protectedPost(path, body, mediaCapable = live) {
+            timeout {
+                requestTimeoutMillis = MESSAGE_POLL_TIMEOUT_MS
+                socketTimeoutMillis = MESSAGE_POLL_TIMEOUT_MS
             }
         }
-        response.throwIfNotSuccessful()
-    }
-
-    private suspend fun executeLoggedRequest(
-        method: String,
-        fullUrl: String,
-        requestBody: String?,
-        transportBody: String? = null,
-        decryptResponse: Boolean = true,
-        execute: suspend () -> HttpResponse,
-    ): LoggedHttpResponse {
-        val response = try {
-            execute()
-        } catch (error: Throwable) {
-            logFailure(
-                method = method,
-                fullUrl = fullUrl,
-                requestBody = requestBody,
-                transportBody = transportBody,
-                error = error,
-            )
-            throw error
+        if (response.status.value !in 200..299) throw MediaHttpException(response.status.value)
+        if (live && response.status.value == 208 && response.headers["X-Original-Status"] != "204") {
+            throw MediaHttpException(208)
         }
+        val wire = response.bodyAsText()
+        return if (wire.isBlank()) "" else decryptBody(wire)
+    }
 
-        val responseBody = runCatching { response.bodyAsText() }
-            .getOrElse { error ->
-                chatLocalized(
-                    en = "<failed to read response body: ${error.message.orEmpty()}>",
-                    ru = "<не удалось прочитать тело ответа: ${error.message.orEmpty()}>",
-                )
-            }
-        val decryptedResponseBody = if (decryptResponse) {
-            decryptResponseBody(responseBody)
-        } else {
-            null
+    private suspend fun protectedPost(
+        path: String, body: String, mediaCapable: Boolean = false,
+        requestConfig: HttpRequestBuilder.() -> Unit = {},
+    ): HttpResponse = sessions.post(path, body, mediaCapable, requestConfig)
+
+    private suspend fun decryptBody(wire: String): String {
+        val chunks = json.decodeFromString<List<String>>(wire)
+        check(chunks.isNotEmpty())
+        val result = secureApiClient.unwrapResponseBody(SecurePayload(body = wire, chunks = chunks, isEncrypted = true))
+        check(result is NetworkDecryptionResult.Decrypted) {
+            chatLocalized("Encrypted response could not be decrypted.", "Не удалось расшифровать ответ сервера.")
         }
-
-        logResponse(
-            method = method,
-            fullUrl = fullUrl,
-            statusCode = response.status.value,
-            statusDescription = response.status.description,
-            responseBody = responseBody,
-            decryptedResponseBody = decryptedResponseBody,
-        )
-
-        return LoggedHttpResponse(
-            statusCode = response.status.value,
-            statusDescription = response.status.description,
-            body = responseBody,
-            decryptedBody = decryptedResponseBody,
-        )
+        return result.body
     }
 
-    private suspend fun decryptResponseBody(rawBody: String): String? {
-        if (rawBody.isBlank()) return null
-
-        val encryptedChunks = runCatching { json.decodeFromString<List<String>>(rawBody) }
-            .getOrNull()
-            ?: return null
-
-        if (encryptedChunks.isEmpty()) return ""
-
-        return when (
-            val result = secureApiClient.unwrapResponseBody(
-                SecurePayload(
-                    body = rawBody,
-                    chunks = encryptedChunks,
-                    isEncrypted = true,
-                ),
-            )
-        ) {
-            is NetworkDecryptionResult.Decrypted -> result.body
-            NetworkDecryptionResult.Undecryptable -> null
-        }
-    }
-
-    private fun logRequest(
-        method: String,
-        fullUrl: String,
-        requestBody: String?,
-        transportBody: String? = null,
-    ) {
-        if (!networkEnvironment.enableLogging) return
-        debugHttpLog(
-            buildString {
-                appendLine("HTTP REQUEST")
-                appendLine("method=$method")
-                appendLine("url=${fullUrl.redactedUrlForLog()}")
-                if (requestBody != null) {
-                    appendLine("body=${requestBody.redactedBodyForLog()}")
-                }
-                if (transportBody != null) {
-                    append("transport_body=${transportBody.redactedBodyForLog()}")
-                }
-            },
-        )
-    }
-
-    private fun logResponse(
-        method: String,
-        fullUrl: String,
-        statusCode: Int,
-        statusDescription: String,
-        responseBody: String,
-        decryptedResponseBody: String?,
-    ) {
-        if (!networkEnvironment.enableLogging) return
-        debugHttpLog(
-            buildString {
-                appendLine("HTTP RESPONSE")
-                appendLine("method=$method")
-                appendLine("url=${fullUrl.redactedUrlForLog()}")
-                appendLine("status=$statusCode $statusDescription")
-                appendLine("body=${responseBody.redactedBodyForLog()}")
-                append("decrypted_body=${decryptedResponseBody?.redactedBodyForLog() ?: "<unavailable>"}")
-            },
-        )
-    }
-
-    private fun logFailure(
-        method: String,
-        fullUrl: String,
-        requestBody: String?,
-        transportBody: String? = null,
-        error: Throwable,
-    ) {
-        if (!networkEnvironment.enableLogging) return
-        debugHttpLog(
-            buildString {
-                appendLine("HTTP FAILURE")
-                appendLine("method=$method")
-                appendLine("url=${fullUrl.redactedUrlForLog()}")
-                if (requestBody != null) {
-                    appendLine("body=${requestBody.redactedBodyForLog()}")
-                }
-                if (transportBody != null) {
-                    appendLine("transport_body=${transportBody.redactedBodyForLog()}")
-                }
-                append("error=${error::class.simpleName ?: "Throwable"}")
-            },
-        )
-    }
-
-    private inline fun <reified Request : Any> serializeForLog(request: Request): String {
-        return runCatching { json.encodeToString(request) }
-            .getOrDefault(request.toString())
-    }
-
-    private inline fun <reified Response : Any> LoggedHttpResponse.decodeEncryptedLoggedBody(): Response {
-        throwIfNotSuccessful()
-        return json.decodeFromString(
-            decryptedBody ?: error(
-                chatLocalized(
-                    en = "Encrypted response body could not be decrypted.",
-                    ru = "Не удалось расшифровать зашифрованное тело ответа.",
-                ),
-            ),
-        )
-    }
-
-    private inline fun <reified Response : Any> LoggedHttpResponse.decodePlainLoggedBody(): Response {
-        throwIfNotSuccessful()
-        return json.decodeFromString(body)
+    private suspend inline fun <reified Response : Any> HttpResponse.decodeEncryptedBody(): Response {
+        requireSuccess()
+        return json.decodeFromString(decryptBody(bodyAsText()))
     }
 }
 
-private data class LoggedHttpResponse(
-    val statusCode: Int,
-    val statusDescription: String,
-    val body: String,
-    val decryptedBody: String?,
-)
+@Serializable
+internal data class AttachmentSlotChallenge(val nonce: String, val current: String)
 
-private fun LoggedHttpResponse.throwIfNotSuccessful() {
-    if (statusCode !in 200..299) {
-        error("HTTP $statusCode $statusDescription")
-    }
-}
+internal class AvatarUploadExpired : Exception("Staged avatar expired")
 
-private fun String.redactedBodyForLog(): String {
-    return "<redacted>"
-}
+internal class MediaHttpException(val status: Int) : Exception("Media HTTP $status")
 
-private fun String.redactedUrlForLog(): String {
-    val schemeSeparatorIndex = indexOf("://")
-    if (schemeSeparatorIndex < 0) return "<redacted>"
+internal class ChatHttpFailure(val code: Int, description: String) : IllegalStateException("HTTP $code $description")
 
-    val pathStartIndex = indexOf('/', startIndex = schemeSeparatorIndex + 3)
-    val path = if (pathStartIndex >= 0) substring(pathStartIndex).substringBefore('?') else ""
-    return "<redacted-host>$path"
+private fun HttpResponse.requireSuccess() {
+    if (status.value !in 200..299) throw ChatHttpFailure(status.value, status.description)
 }
 
 @Serializable

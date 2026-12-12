@@ -11,6 +11,7 @@ enum class AvatarAccent {
 data class AvatarSpec(
     val initials: String,
     val accent: AvatarAccent,
+    val userId: String? = null,
 )
 
 enum class ChatType {
@@ -103,6 +104,8 @@ sealed interface ChatMessage {
         val isMine: Boolean,
         val deliveryStatus: DeliveryStatus = DeliveryStatus.Sent,
         val attachments: List<ChatAttachment> = emptyList(),
+        val senderId: String? = null,
+        val sentAtMillis: Long? = null,
     ) : ChatMessage
 
     data class Service(

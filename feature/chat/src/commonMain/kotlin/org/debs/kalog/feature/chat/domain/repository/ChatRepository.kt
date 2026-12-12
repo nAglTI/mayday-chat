@@ -1,16 +1,21 @@
 package org.debs.kalog.feature.chat.domain.repository
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import org.debs.kalog.feature.chat.domain.model.ChatAttachment
 import org.debs.kalog.feature.chat.domain.model.ChatSyncOutcome
 import org.debs.kalog.feature.chat.domain.model.ChatParticipant
 import org.debs.kalog.feature.chat.domain.model.ChatThread
 import org.debs.kalog.feature.chat.domain.model.PreparedChatAttachment
 
+internal class ChatInvitationKeyPending : IllegalStateException()
+
 interface ChatRepository {
     suspend fun startSession()
 
     suspend fun runSyncLoop()
+
+    fun observeSyncRetrying(): Flow<Boolean> = flowOf(false)
 
     suspend fun syncOnceForNotifications(): ChatSyncOutcome = ChatSyncOutcome.Failed()
 

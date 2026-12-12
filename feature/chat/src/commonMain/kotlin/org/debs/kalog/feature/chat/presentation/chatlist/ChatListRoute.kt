@@ -5,8 +5,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import org.debs.kalog.core.network.config.mediaRoomsEnabled
+import org.debs.kalog.feature.chat.data.media.MediaRoomCatalog
+import org.debs.kalog.feature.chat.data.media.VoiceRoomActivity
+import org.debs.kalog.feature.chat.data.remote.api.MediaHttpException
+import org.koin.compose.koinInject
 import mayday_chat.feature.chat.generated.resources.Res
 import mayday_chat.feature.chat.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
@@ -22,6 +34,28 @@ fun ChatListRoute(
 ) {
     val viewModel = koinLifecycleViewModel<ChatListViewModel>(key = viewModelKey)
     val state by viewModel.state.collectAsState()
+    val catalog = if (mediaRoomsEnabled && state.items.isNotEmpty()) koinInject<MediaRoomCatalog>() else null
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var activity by remember(viewModelKey) { mutableStateOf(emptyMap<String, List<VoiceRoomActivity>>()) }
+    LaunchedEffect(viewModelKey, lifecycle, catalog) {
+        activity = emptyMap()
+        if (catalog != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try {
+                while (isActive) {
+                    var refresh = 12_000L
+                    try {
+                        activity = catalog.activity()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        activity = emptyMap()
+                        if (e is MediaHttpException && e.status == 404) refresh = 60_000L
+                    }
+                    delay(refresh)
+                }
+            } finally { activity = emptyMap() }
+        }
+    }
     var isCreateTypeDialogVisible by rememberSaveable { mutableStateOf(false) }
     var isCreatePersonalChatDialogVisible by rememberSaveable { mutableStateOf(false) }
     var targetUserUuid by rememberSaveable { mutableStateOf("") }
@@ -72,7 +106,11 @@ fun ChatListRoute(
     }
 
     ChatListScreen(
-        state = state,
+        state = state.copy(items = state.items.map { item ->
+            val rooms = activity[item.id]
+            if (rooms.isNullOrEmpty()) item else item.copy(activeVoiceRooms = rooms.size,
+                voiceParticipants = rooms.sumOf { it.participants }, screenShares = rooms.sumOf { it.screenShares })
+        }),
         onChatClick = { chatId ->
             viewModel.onEvent(ChatListEvent.ChatClicked(chatId))
         },

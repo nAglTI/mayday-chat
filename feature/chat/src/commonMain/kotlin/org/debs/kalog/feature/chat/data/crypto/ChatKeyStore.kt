@@ -7,6 +7,10 @@ import org.debs.kalog.core.crypto.exportedValueOrNull
 import org.debs.kalog.feature.chat.localization.chatLocalized
 
 interface ChatKeyStore {
+    suspend fun requiresFreshIdentity(): Boolean = false
+
+    suspend fun resetIdentityKeys(deleteKey: suspend (PrivateKeyRef) -> Unit) = clearAll()
+
     fun observeKeyRevision(): Flow<String>
 
     suspend fun currentKeyRevision(): String

@@ -73,8 +73,7 @@
     <string name="voice_recording_unavailable">Voice recording is unavailable.</string>
     <string name="scroll_to_bottom">Scroll to bottom</string>
     <string name="loading_older_messages">Loading older messages...</string>
-    <string name="syncing_messages">Updating...</string>
-    <string name="chat_offline">No connection</string>
+    <string name="chat_offline">Message sync interrupted. Retrying…</string>
     <string name="copy_text">Copy text</string>
     <string name="play_video">Play video</string>
     <string name="image">Image</string>
@@ -164,6 +163,11 @@
     <string name="imported_account_with_device_bound_warning">Imported account %1$s. Some desktop keys are device-bound and can only be used where those system keys still exist.</string>
     <string name="could_not_import_backup">Could not import this backup. Create a new backup on the source device or create a new account.</string>
     <string name="could_not_prepare_new_account">Could not prepare a new account.</string>
+    <string name="creating_account">Creating account…</string>
+    <string name="resume_account_creation">Continue account setup</string>
+    <string name="could_not_prepare_account_keys">Could not prepare the keys in secure device storage.</string>
+    <string name="account_registration_unconfirmed">The server has not confirmed registration. Check the connection to the server and try again.</string>
+    <string name="could_not_finish_personal_chat">Your account is registered. Choose Continue account setup to finish setting up your personal chat.</string>
     <string name="unknown_error">unknown error</string>
     <string name="send_message_failed">Could not encrypt or send the message. Nothing was sent.</string>
     <string name="prepare_attachment_failed">Could not prepare or upload one or more attachments.</string>

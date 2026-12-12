@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -55,6 +56,9 @@ import mayday_chat.feature.chat.generated.resources.*
 import org.debs.kalog.feature.chat.domain.model.*
 import org.debs.kalog.feature.chat.presentation.components.AvatarBadge
 import org.debs.kalog.feature.chat.presentation.components.SavedMessagesAvatar
+import org.debs.kalog.feature.chat.presentation.media.LocalChatProfile
+import org.debs.kalog.feature.chat.presentation.media.WorkspaceAvatar
+import org.debs.kalog.feature.chat.localization.chatLocalized
 import org.debs.kalog.feature.chat.presentation.platform.*
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
@@ -76,6 +80,7 @@ internal fun MessageList(
     onToggleVoicePlayback: (ChatAttachment) -> Unit,
     onSeekVoicePlayback: (ChatAttachment, Long) -> Unit,
     modifier: Modifier = Modifier,
+    departingFailedIds: Set<String> = emptySet(),
 ) {
     Box(modifier = modifier) {
         LazyColumn(
@@ -85,23 +90,43 @@ internal fun MessageList(
             state = listState,
             reverseLayout = true,
             contentPadding = PaddingValues(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
-            items(
+            itemsIndexed(
                 items = messages.asReversed(),
-                key = { item -> item.id },
-            ) { message ->
-                when (message) {
-                    is ChatMessage.Service -> ServiceMessageBubble(message)
-                    is ChatMessage.User -> UserMessageBubble(
-                        message = message,
-                        onOpenMedia = onOpenMedia,
-                        onRequestAttachmentDownload = onRequestAttachmentDownload,
-                        playingVoiceAttachmentId = playingVoiceAttachmentId,
-                        voicePlaybackProgress = voicePlaybackProgress,
-                        onToggleVoicePlayback = onToggleVoicePlayback,
-                        onSeekVoicePlayback = onSeekVoicePlayback,
-                    )
+                key = { _, item -> item.id },
+            ) { index, message ->
+                val previous = messages.getOrNull(messages.lastIndex - index - 1)
+                val day = message.timestamp.substringBefore(", ", "")
+                AnimatedVisibility(
+                    visible = message.id !in departingFailedIds,
+                    enter = EnterTransition.None,
+                    exit = slideOutHorizontally(tween(failedMessageExitMillis)) { width -> width } +
+                        fadeOut(tween(failedMessageExitMillis)),
+                ) {
+                    Column {
+                        if (day.isNotEmpty() && day != previous?.timestamp?.substringBefore(", ", "")) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp,vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HorizontalDivider(Modifier.weight(1f),color = MaterialTheme.colorScheme.outlineVariant)
+                                Text(day,style = MaterialTheme.typography.labelMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                HorizontalDivider(Modifier.weight(1f),color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                        when (message) {
+                            is ChatMessage.Service -> ServiceMessageBubble(message)
+                            is ChatMessage.User -> UserMessageBubble(
+                                message = message,
+                                showAuthor = (message.isMine && message.deliveryStatus != DeliveryStatus.Sent) || !message.continues(previous),
+                                onOpenMedia = onOpenMedia,
+                                onRequestAttachmentDownload = onRequestAttachmentDownload,
+                                playingVoiceAttachmentId = playingVoiceAttachmentId,
+                                voicePlaybackProgress = voicePlaybackProgress,
+                                onToggleVoicePlayback = onToggleVoicePlayback,
+                                onSeekVoicePlayback = onSeekVoicePlayback,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -147,6 +172,14 @@ internal fun MessageList(
     }
 }
 
+private fun ChatMessage.User.continues(older: ChatMessage?): Boolean {
+    if (older !is ChatMessage.User || isMine != older.isMine) return false
+    if (!isMine && (senderId == null || senderId != older.senderId || sender != older.sender)) return false
+    val now = sentAtMillis ?: return false
+    val previous = older.sentAtMillis ?: return false
+    return now - previous in 0..300_000
+}
+
 @Composable
 private fun LoadMoreMessagesIndicator(
     isLoading: Boolean,
@@ -180,128 +213,44 @@ internal fun ChatTopBar(
     onBack: () -> Unit,
     onInviteUserClick: () -> Unit,
     onChatInfoClick: () -> Unit = {},
+    onRooms: (() -> Unit)? = null,
+    onMembers: (() -> Unit)? = null,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(MaterialTheme.shapes.medium)
-                    .clickable(onClick = onBack),
-                shape = MaterialTheme.shapes.medium,
-                color = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBackIos,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
+    val common = !state.isPendingInvitation && state.type != ChatType.Unknown
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onRooms ?: onBack) {
+                if (onRooms != null) Icon(Icons.Outlined.Menu, chatLocalized("Channels", "Каналы чата"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                else Icon(Icons.AutoMirrored.Outlined.ArrowBackIos, chatLocalized("Back to chats", "К списку чатов"),
+                    modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onChatInfoClick)
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (state.type == ChatType.Self) {
-                    SavedMessagesAvatar(modifier = Modifier.size(46.dp))
-                } else {
-                    AvatarBadge(
-                        avatar = state.avatar,
-                        modifier = Modifier.size(46.dp),
+            val titleAction = if (onMembers != null) chatLocalized("Channel members", "Участники канала")
+                else chatLocalized("Chat information", "Информация о чате")
+            Row(Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = titleAction, onClick = onMembers ?: onChatInfoClick).padding(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Tag, null, modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(if (common) chatLocalized("General chat","Общий чат") else state.title,
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (state.isSyncRetrying) Text(
+                        text = stringResource(Res.string.chat_offline),
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Column {
-                    Text(
-                        text = state.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (state.subtitle.isNotBlank()) {
-                        Text(
-                            text = state.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    ChatHeaderSyncState(state.syncState)
-                }
+                if (onMembers != null) Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp))
             }
-            if (state.canInviteUsers) {
-                Surface(
-                    modifier = Modifier
-                        .clip(MaterialTheme.shapes.medium)
-                        .clickable(onClick = onInviteUserClick),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
-                    Text(
-                        text = stringResource(Res.string.invite),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+            if (state.canInviteUsers) IconButton(onClick = onInviteUserClick) {
+                Icon(Icons.Outlined.PersonAdd, stringResource(Res.string.invite), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onChatInfoClick) {
+                Icon(Icons.Outlined.Info, chatLocalized("Chat information","Информация о чате"), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-    }
-}
-
-@Composable
-private fun ChatHeaderSyncState(syncState: ChatSyncUiState) {
-    when (syncState) {
-        ChatSyncUiState.Idle -> Unit
-        ChatSyncUiState.Refreshing -> Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(12.dp),
-                strokeWidth = 1.5.dp,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-                text = stringResource(Res.string.syncing_messages),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        ChatSyncUiState.Offline -> Text(
-            text = stringResource(Res.string.chat_offline),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -357,136 +306,80 @@ internal fun UserMessageBubble(
     voicePlaybackProgress: Map<String, VoicePlaybackProgress>,
     onToggleVoicePlayback: (ChatAttachment) -> Unit,
     onSeekVoicePlayback: (ChatAttachment, Long) -> Unit,
+    showAuthor: Boolean = true,
 ) {
-    val clipboardManager = LocalClipboardManager.current
-    var isCopyMenuVisible by remember { mutableStateOf(false) }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        contentAlignment = if (message.isMine) Alignment.CenterEnd else Alignment.CenterStart,
+    val clipboard = LocalClipboardManager.current
+    var showCopy by remember { mutableStateOf(false) }
+    val profile = LocalChatProfile.current
+    val author = if (message.isMine) profile.name else message.sender.ifBlank {
+        message.senderId?.take(8) ?: chatLocalized("Participant", "Участник")
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = if (showAuthor) 11.dp else 1.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Surface(
-            modifier = Modifier.messageContextMenuGestures(
-                enabled = message.body.isNotBlank(),
-                onOpen = { isCopyMenuVisible = true },
+        if (showAuthor) WorkspaceAvatar(if (message.isMine) profile.id else message.senderId ?: author, author, 38.dp)
+        else Spacer(Modifier.width(38.dp))
+        Column(
+            modifier = Modifier.weight(1f).messageContextMenuGestures(
+                enabled = message.body.isNotBlank(), onOpen = { showCopy = true },
             ),
-            shape = if (message.isMine) {
-                RoundedCornerShape(topStart = 14.dp, topEnd = 6.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
-            } else {
-                RoundedCornerShape(topStart = 6.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
-            },
-            color = if (message.isMine) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.surface
-            },
-            border = if (message.isMine) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 360.dp)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (!message.isMine) {
-                    Text(
-                        text = message.sender,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+            if (showAuthor) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(author, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 220.dp))
+                Text(message.timestamp.substringAfterLast(", "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (message.isMine && message.deliveryStatus != DeliveryStatus.Sent) {
+                    DeliveryStatusIndicator(message.deliveryStatus, MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (message.body.isNotBlank()) {
-                    MessageSelectionContainer(isMine = message.isMine) {
-                        Text(
-                            text = message.body,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (message.isMine) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        )
-                    }
+            }
+            if (message.body.isNotBlank()) {
+                MessageSelectionContainer(isMine = false) {
+                    Text(message.body, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                 }
-                val mediaAttachments = message.attachments.filter { attachment -> attachment.isGridMedia() }
-                val otherAttachments = message.attachments.filterNot { attachment -> attachment.isGridMedia() }
-                mediaAttachments.chunked(MAX_MEDIA_GRID_ITEMS).forEach { mediaGroup ->
-                    if (mediaGroup.size == 1) {
-                        MessageAttachmentChip(
-                            attachment = mediaGroup.first(),
-                            isMine = message.isMine,
-                            onOpenMedia = onOpenMedia,
-                            onRequestAttachmentDownload = onRequestAttachmentDownload,
-                            isVoicePlaying = playingVoiceAttachmentId == mediaGroup.first().id,
-                            voicePlaybackProgress = voicePlaybackProgress[mediaGroup.first().id],
-                            onToggleVoicePlayback = onToggleVoicePlayback,
-                            onSeekVoicePlayback = onSeekVoicePlayback,
-                        )
-                    } else {
-                        MediaAttachmentGrid(
-                            attachments = mediaGroup,
-                            isMine = message.isMine,
-                            onOpenMedia = onOpenMedia,
-                            onRequestAttachmentDownload = onRequestAttachmentDownload,
-                        )
-                    }
-                }
-                otherAttachments.forEach { attachment ->
+            }
+            val mediaAttachments = message.attachments.filter { attachment -> attachment.isGridMedia() }
+            val otherAttachments = message.attachments.filterNot { attachment -> attachment.isGridMedia() }
+            mediaAttachments.chunked(MAX_MEDIA_GRID_ITEMS).forEach { mediaGroup ->
+                if (mediaGroup.size == 1) {
                     MessageAttachmentChip(
-                        attachment = attachment,
-                        isMine = message.isMine,
+                        attachment = mediaGroup.first(),
+                        isMine = false,
                         onOpenMedia = onOpenMedia,
                         onRequestAttachmentDownload = onRequestAttachmentDownload,
-                        isVoicePlaying = playingVoiceAttachmentId == attachment.id,
-                        voicePlaybackProgress = voicePlaybackProgress[attachment.id],
+                        isVoicePlaying = playingVoiceAttachmentId == mediaGroup.first().id,
+                        voicePlaybackProgress = voicePlaybackProgress[mediaGroup.first().id],
                         onToggleVoicePlayback = onToggleVoicePlayback,
                         onSeekVoicePlayback = onSeekVoicePlayback,
                     )
+                } else {
+                    MediaAttachmentGrid(
+                        attachments = mediaGroup,
+                        isMine = false,
+                        onOpenMedia = onOpenMedia,
+                        onRequestAttachmentDownload = onRequestAttachmentDownload,
+                    )
                 }
-                MessageFooter(message)
             }
+            otherAttachments.forEach { attachment ->
+                MessageAttachmentChip(
+                    attachment = attachment,
+                    isMine = false,
+                    onOpenMedia = onOpenMedia,
+                    onRequestAttachmentDownload = onRequestAttachmentDownload,
+                    isVoicePlaying = playingVoiceAttachmentId == attachment.id,
+                    voicePlaybackProgress = voicePlaybackProgress[attachment.id],
+                    onToggleVoicePlayback = onToggleVoicePlayback,
+                    onSeekVoicePlayback = onSeekVoicePlayback,
+                )
+            }
+            if (!showAuthor && message.isMine && message.deliveryStatus != DeliveryStatus.Sent) {
+                DeliveryStatusIndicator(message.deliveryStatus, MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            MessageCopyDropdownMenu(showCopy, { showCopy = false }, { clipboard.setText(AnnotatedString(message.body)) })
         }
-        MessageCopyDropdownMenu(
-            expanded = isCopyMenuVisible,
-            onDismiss = { isCopyMenuVisible = false },
-            onCopy = {
-                clipboardManager.setText(AnnotatedString(message.body))
-            },
-        )
-    }
-}
-
-@Composable
-private fun MessageFooter(message: ChatMessage.User) {
-    val footerColor = if (message.isMine) {
-        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f)
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    if (message.isMine) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = message.timestamp,
-                style = MaterialTheme.typography.labelMedium,
-                color = footerColor,
-            )
-            DeliveryStatusIndicator(
-                status = message.deliveryStatus,
-                tint = footerColor,
-            )
-        }
-    } else {
-        Text(
-            text = message.timestamp,
-            style = MaterialTheme.typography.labelMedium,
-            color = footerColor,
-        )
     }
 }
 
@@ -1014,7 +907,6 @@ internal fun MediaViewer(
             media = media,
             hasPrevious = hasPrevious,
             hasNext = hasNext,
-            positionLabel = positionLabel,
             onPrevious = onPrevious,
             onNext = onNext,
             onDismiss = onDismiss,
@@ -1268,6 +1160,7 @@ private fun FullScreenImageViewer(
         FullScreenMediaHeader(
             media = media,
             onDismiss = onDismiss,
+            modifier = Modifier.align(Alignment.TopCenter),
         )
         FullScreenMediaFooter(
             media = media,
@@ -1325,34 +1218,45 @@ private fun FullScreenVideoViewer(
     media: FullScreenMedia,
     hasPrevious: Boolean,
     hasNext: Boolean,
-    positionLabel: String,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val localUri = media.attachment.localUri ?: return
-    Box(
-        modifier = fullScreenMediaModifier(onDismiss),
-    ) {
-        PlatformVideoPlayer(
-            localUri = localUri,
-            fileName = media.attachment.name,
-            mimeType = media.attachment.mimeType,
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .padding(top = 86.dp),
-        )
-        FullScreenMediaHeader(
-            media = media,
-            onDismiss = onDismiss,
-        )
-        FullScreenSideNavigation(
-            hasPrevious = hasPrevious,
-            hasNext = hasNext,
-            onPrevious = onPrevious,
-            onNext = onNext,
-        )
+    val navigationSpace = if (videoPlayerOverlaysCompose && (hasPrevious || hasNext)) 64.dp else 0.dp
+    val videoTopPadding = if (videoPlayerOverlaysCompose) 0.dp else 86.dp
+    Column(modifier = fullScreenMediaModifier(onDismiss)) {
+        if (videoPlayerOverlaysCompose) {
+            FullScreenMediaHeader(media = media, onDismiss = onDismiss)
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .navigationBarsPadding()
+                    .padding(top = videoTopPadding, start = navigationSpace, end = navigationSpace),
+            ) {
+                PlatformVideoPlayer(
+                    localUri = localUri,
+                    fileName = media.attachment.name,
+                    mimeType = media.attachment.mimeType,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (!videoPlayerOverlaysCompose) {
+                FullScreenMediaHeader(
+                    media = media,
+                    onDismiss = onDismiss,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            }
+            FullScreenSideNavigation(
+                hasPrevious = hasPrevious,
+                hasNext = hasNext,
+                onPrevious = onPrevious,
+                onNext = onNext,
+            )
+        }
     }
 }
 
@@ -1382,13 +1286,13 @@ private fun fullScreenMediaModifier(
 }
 
 @Composable
-private fun BoxScope.FullScreenMediaHeader(
+private fun FullScreenMediaHeader(
     media: FullScreenMedia,
     onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
-            .align(Alignment.TopCenter)
+        modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .background(Color.Black.copy(alpha = 0.72f))

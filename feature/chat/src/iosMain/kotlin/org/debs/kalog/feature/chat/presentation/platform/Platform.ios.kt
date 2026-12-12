@@ -42,6 +42,8 @@ internal actual fun loadImagePreview(
 
 internal actual fun loadVideoThumbnail(localUri: String, maxSidePx: Int): ByteArray? = null
 
+internal actual val videoPlayerOverlaysCompose: Boolean = false
+
 @Composable
 internal actual fun PlatformVideoPlayer(
     localUri: String,

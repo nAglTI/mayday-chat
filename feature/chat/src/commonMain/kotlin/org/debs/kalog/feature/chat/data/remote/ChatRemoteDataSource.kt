@@ -13,6 +13,8 @@ import org.debs.kalog.feature.chat.data.remote.api.SetGroupChatPublicKeyRequestD
 import org.debs.kalog.feature.chat.data.remote.api.StartRequestDto
 
 interface ChatRemoteDataSource {
+    suspend fun clearSession() = Unit
+
     suspend fun start(publicKey: String): RemoteStartSession
 
     suspend fun getChats(): List<RemoteChatSummary>
@@ -22,6 +24,10 @@ interface ChatRemoteDataSource {
     suspend fun getMessageHistory(chatId: String, offset: Int, limit: Int): List<RemoteMessage>
 
     suspend fun pollMessages(since: String): RemotePolledMessages
+
+    suspend fun pollMessages(since: String, presenceId: String?): RemotePolledMessages = pollMessages(since)
+
+    suspend fun leavePresence(presenceId: String) {}
 
     suspend fun sendMessage(chatId: String, payloads: List<RemoteSendPayload>)
 
@@ -57,6 +63,8 @@ interface ChatRemoteDataSource {
 class KtorChatRemoteDataSource(
     private val chatApiService: ChatApiService,
 ) : ChatRemoteDataSource {
+    override suspend fun clearSession() = chatApiService.sessions.clear()
+
     override suspend fun start(publicKey: String): RemoteStartSession {
         val response = chatApiService.start(StartRequestDto(publicKey = publicKey))
         return RemoteStartSession(
@@ -118,9 +126,13 @@ class KtorChatRemoteDataSource(
         }
     }
 
-    override suspend fun pollMessages(since: String): RemotePolledMessages {
+    override suspend fun pollMessages(since: String): RemotePolledMessages = pollMessages(since, null)
+
+    override suspend fun leavePresence(presenceId: String) = chatApiService.leavePresence(presenceId)
+
+    override suspend fun pollMessages(since: String, presenceId: String?): RemotePolledMessages {
         val response = chatApiService.pollMessages(
-            org.debs.kalog.feature.chat.data.remote.api.PollMessagesRequestDto(since = since),
+            org.debs.kalog.feature.chat.data.remote.api.PollMessagesRequestDto(since = since, presenceId = presenceId),
         )
         return RemotePolledMessages(
             timestamp = response.timestamp,

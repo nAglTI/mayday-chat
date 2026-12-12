@@ -18,6 +18,8 @@ import mayday_chat.feature.chat.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import org.debs.kalog.feature.chat.presentation.components.UuidInputDialog
 import org.debs.kalog.feature.chat.presentation.koinLifecycleViewModel
+import org.debs.kalog.feature.chat.presentation.media.ChatRoomWorkspace
+import org.debs.kalog.feature.chat.domain.model.ChatType
 import org.debs.kalog.feature.chat.presentation.text.resolveString
 import org.debs.kalog.feature.chat.presentation.platform.VoiceRecordingResult
 import org.debs.kalog.feature.chat.presentation.platform.pickFileAttachment
@@ -95,7 +97,10 @@ fun ChatDetailsRoute(
 
     BackHandler(onBack = onBack)
 
+    ChatRoomWorkspace(chatId, state.title, !state.isPendingInvitation && state.type != ChatType.Unknown, onBack) { onRooms, onMembers ->
     ChatDetailsScreen(
+        onRooms = onRooms,
+        onMembers = onMembers,
         chatId = chatId,
         state = state,
         onBack = onBack,
@@ -204,4 +209,5 @@ fun ChatDetailsRoute(
         isRecordingVoice = isRecordingVoice,
         snackbarHostState = snackbarHostState,
     )
+    }
 }

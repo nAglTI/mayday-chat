@@ -16,6 +16,7 @@ class SecureHttpClientFactory(
     fun create(): HttpClient {
         return platformHttpClientFactory.create {
             expectSuccess = false
+            followRedirects = false
 
             install(ContentNegotiation) {
                 json(json)

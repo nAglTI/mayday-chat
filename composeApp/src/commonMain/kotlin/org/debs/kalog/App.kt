@@ -39,6 +39,7 @@ import org.debs.kalog.feature.chat.presentation.koinLifecycleViewModel
 import org.debs.kalog.feature.chat.presentation.chat.ChatDetailsRoute
 import org.debs.kalog.feature.chat.presentation.chatinfo.ChatInfoRoute
 import org.debs.kalog.feature.chat.presentation.chatlist.ChatListRoute
+import org.debs.kalog.feature.chat.presentation.media.VoiceRoomHost
 import org.debs.kalog.feature.chat.presentation.onboarding.AccountOnboardingRoute
 import org.debs.kalog.feature.chat.presentation.platform.ConfigureSystemBars
 import org.debs.kalog.feature.chat.presentation.platform.DesktopAutostartManager
@@ -108,50 +109,52 @@ fun App(
                 }
             }
 
-            when (val screen = currentScreen) {
-                is AppScreen.ChatList -> {
-                    key(appInstanceId) {
-                        ChatListRoute(
-                            viewModelKey = "chat-list-$appInstanceId",
-                            onChatSelected = { currentScreen = AppScreen.ChatDetails(it) },
-                            onSettingsClick = { currentScreen = AppScreen.Settings },
+            VoiceRoomHost(appInstanceId, onOpenChat = { currentScreen = AppScreen.ChatDetails(it) }) {
+                when (val screen = currentScreen) {
+                    is AppScreen.ChatList -> {
+                        key(appInstanceId) {
+                            ChatListRoute(
+                                viewModelKey = "chat-list-$appInstanceId",
+                                onChatSelected = { currentScreen = AppScreen.ChatDetails(it) },
+                                onSettingsClick = { currentScreen = AppScreen.Settings },
+                            )
+                        }
+                    }
+                    is AppScreen.ChatDetails -> {
+                        ChatDetailsRoute(
+                            chatId = screen.chatId,
+                            onBack = { currentScreen = AppScreen.ChatList },
+                            onChatInfoClick = { currentScreen = AppScreen.ChatInfo(screen.chatId) },
                         )
                     }
-                }
-                is AppScreen.ChatDetails -> {
-                    ChatDetailsRoute(
-                        chatId = screen.chatId,
-                        onBack = { currentScreen = AppScreen.ChatList },
-                        onChatInfoClick = { currentScreen = AppScreen.ChatInfo(screen.chatId) },
-                    )
-                }
-                is AppScreen.ChatInfo -> {
-                    ChatInfoRoute(
-                        chatId = screen.chatId,
-                        onBack = { currentScreen = AppScreen.ChatDetails(screen.chatId) },
-                        onNavigateToChat = { chatId ->
-                            currentScreen = AppScreen.ChatDetails(chatId)
-                        },
-                    )
-                }
-                is AppScreen.Settings -> {
-                    SettingsRoute(
-                        onBack = { currentScreen = AppScreen.ChatList },
-                        onAppCleared = {
-                            currentScreen = AppScreen.ChatList
-                            accountReady = false
-                            chatSessionViewModel.shutdown()
-                            if (!appExitManager.exitApp()) {
+                    is AppScreen.ChatInfo -> {
+                        ChatInfoRoute(
+                            chatId = screen.chatId,
+                            onBack = { currentScreen = AppScreen.ChatDetails(screen.chatId) },
+                            onNavigateToChat = { chatId ->
+                                currentScreen = AppScreen.ChatDetails(chatId)
+                            },
+                        )
+                    }
+                    is AppScreen.Settings -> {
+                        SettingsRoute(
+                            onBack = { currentScreen = AppScreen.ChatList },
+                            onAppCleared = {
+                                currentScreen = AppScreen.ChatList
+                                accountReady = false
+                                chatSessionViewModel.shutdown()
+                                if (!appExitManager.exitApp()) {
+                                    appInstanceId += 1
+                                    chatSessionViewModel.restart()
+                                }
+                            },
+                            onAccountImported = {
+                                currentScreen = AppScreen.ChatList
                                 appInstanceId += 1
                                 chatSessionViewModel.restart()
-                            }
-                        },
-                        onAccountImported = {
-                            currentScreen = AppScreen.ChatList
-                            appInstanceId += 1
-                            chatSessionViewModel.restart()
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
         }

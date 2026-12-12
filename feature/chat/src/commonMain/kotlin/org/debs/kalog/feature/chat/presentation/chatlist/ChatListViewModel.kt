@@ -165,15 +165,8 @@ private fun ChatThread.toListItem(): ChatListItemUiState {
                 ?: lastMessage.attachments.previewLabel()
             null -> uiText(Res.string.no_messages_yet)
         },
-        previewAuthor = when (lastMessage) {
-            is ChatMessage.Service -> null
-            is ChatMessage.User -> if (lastMessage.isMine) {
-                uiText(Res.string.you)
-            } else {
-                rawText(lastMessage.sender)
-            }
-            null -> null
-        },
+        previewAuthor = (lastMessage as? ChatMessage.User)?.takeUnless { it.isMine }?.let { rawText(it.sender) },
+        lastMessageIsMine = lastMessage is ChatMessage.User && lastMessage.isMine,
         unreadCount = unreadCount,
         isPinned = isSelfChat,
     )

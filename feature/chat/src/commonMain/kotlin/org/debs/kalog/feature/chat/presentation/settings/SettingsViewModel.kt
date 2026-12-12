@@ -147,7 +147,7 @@ class SettingsViewModel(
     }
 
     private fun saveNickname() {
-        val trimmed = state.value.nickname.trim()
+        val trimmed = org.debs.kalog.feature.chat.data.profile.cleanProfileName(state.value.nickname)
         if (trimmed == state.value.savedNickname) return
 
         viewModelScope.launch {

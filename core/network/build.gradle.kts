@@ -1,3 +1,4 @@
+import com.codingfeline.buildkonfig.compiler.FieldSpec.Type.BOOLEAN
 import com.codingfeline.buildkonfig.compiler.FieldSpec.Type.STRING
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
@@ -17,6 +18,10 @@ fun localNetworkProperty(key: String): String? {
 val networkBaseUrl = localNetworkProperty("kalog.network.baseUrl")
     ?: providers.environmentVariable("KALOG_NETWORK_BASE_URL").orNull
     ?: ""
+val androidBaseUrl = localNetworkProperty("kalog.network.androidBaseUrl")
+val mediaRoomsEnabled = (providers.gradleProperty("kalog.mediaRooms.enabled").orNull
+    ?: localNetworkProperty("kalog.mediaRooms.enabled")
+    ?: "true").toBooleanStrict()
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -74,5 +79,11 @@ buildkonfig {
 
     defaultConfigs {
         buildConfigField(STRING, "NETWORK_BASE_URL", networkBaseUrl)
+        buildConfigField(BOOLEAN, "MEDIA_ROOMS_ENABLED", mediaRoomsEnabled.toString())
+    }
+    androidBaseUrl?.let { url ->
+        targetConfigs {
+            create("android") { buildConfigField(STRING, "NETWORK_BASE_URL", url) }
+        }
     }
 }

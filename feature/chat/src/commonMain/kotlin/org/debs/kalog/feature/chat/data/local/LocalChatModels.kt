@@ -32,3 +32,6 @@ internal data class LocalChatMessage(
     val fromUserId: String?,
     val toUserId: String?,
 )
+
+internal fun LocalChatMessage.isHiddenProfileEvent(): Boolean = isService &&
+    encryptedChunks.firstOrNull() in setOf("opaque_v1", "nickname_provided", "user_nickname_provided")

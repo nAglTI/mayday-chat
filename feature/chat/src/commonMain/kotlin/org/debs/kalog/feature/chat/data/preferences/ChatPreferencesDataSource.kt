@@ -53,6 +53,10 @@ interface ChatPreferencesDataSource {
 
     suspend fun setDesktopAutostartEnabled(enabled: Boolean)
 
+    suspend fun isAccountCreationPending(): Boolean = false
+
+    suspend fun markAccountCreationPending() = setAccountOnboardingCompleted(false)
+
     suspend fun isAccountOnboardingCompleted(): Boolean
 
     suspend fun setAccountOnboardingCompleted(completed: Boolean)

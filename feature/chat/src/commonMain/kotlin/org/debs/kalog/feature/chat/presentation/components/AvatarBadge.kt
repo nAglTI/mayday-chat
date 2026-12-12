@@ -1,6 +1,7 @@
 package org.debs.kalog.feature.chat.presentation.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -42,6 +43,7 @@ fun AvatarBadge(
             fontWeight = FontWeight.Bold,
             color = Color.White,
         )
+        avatar.userId?.let { ProfilePicture(it, Modifier.fillMaxSize()) }
     }
 }
 

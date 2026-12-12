@@ -1,6 +1,8 @@
 package org.debs.kalog.feature.chat.data.crypto
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import org.debs.kalog.core.crypto.PrivateKeyRef
 import org.debs.kalog.core.crypto.exportedValueOrNull
@@ -15,6 +17,8 @@ class SettingsChatKeyStore(
     private val secureKeyValueStorage: SecureKeyValueStorage,
     private val json: Json,
 ) : ChatKeyStore {
+    private val storageLock = Mutex()
+
     override fun observeKeyRevision(): Flow<String> = keyValueStorage.observeString(KEY_REVISION, DEFAULT_KEY_REVISION)
 
     override suspend fun currentKeyRevision(): String {
@@ -23,7 +27,7 @@ class SettingsChatKeyStore(
 
     override suspend fun currentUserId(): String? = keyValueStorage.getStringOrNull(CURRENT_USER_ID)
 
-    override suspend fun currentUserPublicKey(): String? = keyValueStorage.getStringOrNull(CURRENT_USER_PUBLIC_KEY)
+    override suspend fun currentUserPublicKey(): String? = readKey(CURRENT_USER_PUBLIC_KEY)
 
     override suspend fun currentUserPrivateKey(): String? = currentUserPrivateKeyRef()?.exportedValueOrNull()
 
@@ -31,7 +35,7 @@ class SettingsChatKeyStore(
         return privateKeyRefOrNull(CURRENT_USER_PRIVATE_KEY)
     }
 
-    override suspend fun serverPublicKey(): String? = keyValueStorage.getStringOrNull(SERVER_PUBLIC_KEY)
+    override suspend fun serverPublicKey(): String? = readKey(SERVER_PUBLIC_KEY)
 
     override suspend fun saveCurrentUserKeys(userId: String?, publicKey: String, privateKey: String) {
         saveCurrentUserKeys(
@@ -48,7 +52,7 @@ class SettingsChatKeyStore(
         if (userId != null) {
             keyValueStorage.putString(CURRENT_USER_ID, userId)
         }
-        keyValueStorage.putString(CURRENT_USER_PUBLIC_KEY, publicKey)
+        writeKey(CURRENT_USER_PUBLIC_KEY, publicKey)
         savePrivateKeyRef(CURRENT_USER_PRIVATE_KEY, privateKeyRef)
         if (
             previousUserId != (userId ?: previousUserId) ||
@@ -69,14 +73,14 @@ class SettingsChatKeyStore(
 
     override suspend fun saveServerPublicKey(publicKey: String) {
         val previousPublicKey = serverPublicKey()
-        keyValueStorage.putString(SERVER_PUBLIC_KEY, publicKey)
+        writeKey(SERVER_PUBLIC_KEY, publicKey)
         if (previousPublicKey != publicKey) {
             touchKeyRevision()
         }
     }
 
     override suspend fun chatPublicKey(chatId: String): String? {
-        return keyValueStorage.getStringOrNull(chatPublicKeyKey(chatId))
+        return readKey(chatPublicKeyKey(chatId))
     }
 
     override suspend fun chatPrivateKey(chatId: String): String? = chatPrivateKeyRef(chatId)?.exportedValueOrNull()
@@ -97,7 +101,7 @@ class SettingsChatKeyStore(
         val previousPublicKey = chatPublicKey(chatId)
         val previousPrivateKeyRef = chatPrivateKeyRef(chatId)
         val trackedChanged = trackChatId(chatId)
-        keyValueStorage.putString(chatPublicKeyKey(chatId), publicKey)
+        writeKey(chatPublicKeyKey(chatId), publicKey)
         savePrivateKeyRef(chatPrivateKeyKey(chatId), privateKeyRef)
         if (trackedChanged || previousPublicKey != publicKey || previousPrivateKeyRef != privateKeyRef) {
             touchKeyRevision()
@@ -122,7 +126,7 @@ class SettingsChatKeyStore(
         }
     }
 
-    override suspend fun selfChatPublicKey(): String? = keyValueStorage.getStringOrNull(SELF_CHAT_PUBLIC_KEY)
+    override suspend fun selfChatPublicKey(): String? = readKey(SELF_CHAT_PUBLIC_KEY)
 
     override suspend fun selfChatPrivateKeyRef(): PrivateKeyRef? {
         return privateKeyRefOrNull(SELF_CHAT_PRIVATE_KEY)
@@ -131,7 +135,7 @@ class SettingsChatKeyStore(
     override suspend fun saveSelfChatKeyPair(publicKey: String, privateKeyRef: PrivateKeyRef) {
         val previousPublicKey = selfChatPublicKey()
         val previousPrivateKeyRef = selfChatPrivateKeyRef()
-        keyValueStorage.putString(SELF_CHAT_PUBLIC_KEY, publicKey)
+        writeKey(SELF_CHAT_PUBLIC_KEY, publicKey)
         savePrivateKeyRef(SELF_CHAT_PRIVATE_KEY, privateKeyRef)
         selfChatId()?.takeIf(String::isNotBlank)?.let { chatId ->
             saveChatKeyPair(chatId, publicKey, privateKeyRef)
@@ -150,7 +154,7 @@ class SettingsChatKeyStore(
     }
 
     override suspend fun participantsFor(chatId: String): List<ChatParticipantKey> {
-        val serializedValue = keyValueStorage.getStringOrNull(participantsKey(chatId)).orEmpty()
+        val serializedValue = readKey(participantsKey(chatId)).orEmpty()
         if (serializedValue.isBlank()) return emptyList()
 
         return runCatching {
@@ -161,7 +165,7 @@ class SettingsChatKeyStore(
     override suspend fun saveParticipants(chatId: String, participants: List<ChatParticipantKey>) {
         val previousParticipants = participantsFor(chatId)
         val trackedChanged = trackChatId(chatId)
-        keyValueStorage.putString(
+        writeKey(
             key = participantsKey(chatId),
             value = json.encodeToString(participants),
         )
@@ -171,9 +175,9 @@ class SettingsChatKeyStore(
     }
 
     override suspend fun clearChatState(chatId: String) {
-        keyValueStorage.remove(chatPublicKeyKey(chatId))
-        removePrivateKeyRef(chatPrivateKeyKey(chatId))
-        keyValueStorage.remove(participantsKey(chatId))
+        removeKey(chatPublicKeyKey(chatId))
+        removeKey(chatPrivateKeyKey(chatId))
+        removeKey(participantsKey(chatId))
         untrackChatId(chatId)
         touchKeyRevision()
     }
@@ -263,8 +267,31 @@ class SettingsChatKeyStore(
     }
 
     override suspend fun clearAll() {
-        keyValueStorage.clear()
-        secureKeyValueStorage.clear()
+        storageLock.withLock {
+            keyValueStorage.clear()
+            secureKeyValueStorage.clear()
+        }
+    }
+
+    override suspend fun requiresFreshIdentity(): Boolean = keyValueStorage.getStringOrNull(CURRENT_USER_PUBLIC_KEY) != null
+
+    override suspend fun resetIdentityKeys(deleteKey: suspend (PrivateKeyRef) -> Unit) = storageLock.withLock {
+        val chats = trackedChatIds()
+        val names = listOf(CURRENT_USER_PRIVATE_KEY, SELF_CHAT_PRIVATE_KEY) + chats.map(::chatPrivateKeyKey)
+        val aliases = names.flatMap { name ->
+            listOfNotNull(keyValueStorage.getStringOrNull(name), secureKeyValueStorage.getStringOrNull(name))
+        }.filter { it.startsWith("platform:") }.distinct()
+        for (alias in aliases) {
+            deleteKey(PrivateKeyRef.deserialize(alias))
+        }
+        val fields = names + chats.flatMap { listOf(chatPublicKeyKey(it), participantsKey(it)) } +
+            listOf(CURRENT_USER_ID, SERVER_PUBLIC_KEY, SELF_CHAT_ID, SELF_CHAT_PUBLIC_KEY, DEVICE_ID, CHAT_IDS)
+        for (field in fields) {
+            secureKeyValueStorage.remove(field)
+            keyValueStorage.remove(field)
+        }
+        secureKeyValueStorage.remove(CURRENT_USER_PUBLIC_KEY)
+        keyValueStorage.remove(CURRENT_USER_PUBLIC_KEY)
     }
 
     private fun chatPublicKeyKey(chatId: String) = "$CHAT_PUBLIC_KEY_PREFIX.$chatId"
@@ -303,18 +330,18 @@ class SettingsChatKeyStore(
 
     private suspend fun clearKnownKeyState() {
         trackedChatIds().forEach { chatId ->
-            keyValueStorage.remove(chatPublicKeyKey(chatId))
-            removePrivateKeyRef(chatPrivateKeyKey(chatId))
-            keyValueStorage.remove(participantsKey(chatId))
+            removeKey(chatPublicKeyKey(chatId))
+            removeKey(chatPrivateKeyKey(chatId))
+            removeKey(participantsKey(chatId))
         }
         keyValueStorage.remove(CHAT_IDS)
         keyValueStorage.remove(CURRENT_USER_ID)
-        keyValueStorage.remove(CURRENT_USER_PUBLIC_KEY)
-        removePrivateKeyRef(CURRENT_USER_PRIVATE_KEY)
-        keyValueStorage.remove(SERVER_PUBLIC_KEY)
+        removeKey(CURRENT_USER_PUBLIC_KEY)
+        removeKey(CURRENT_USER_PRIVATE_KEY)
+        removeKey(SERVER_PUBLIC_KEY)
         keyValueStorage.remove(SELF_CHAT_ID)
-        keyValueStorage.remove(SELF_CHAT_PUBLIC_KEY)
-        removePrivateKeyRef(SELF_CHAT_PRIVATE_KEY)
+        removeKey(SELF_CHAT_PUBLIC_KEY)
+        removeKey(SELF_CHAT_PRIVATE_KEY)
         keyValueStorage.remove(DEVICE_ID)
     }
 
@@ -326,54 +353,19 @@ class SettingsChatKeyStore(
     }
 
     private suspend fun privateKeyRefOrNull(key: String): PrivateKeyRef? {
-        keyValueStorage.getStringOrNull(key)?.let { storedValue ->
-            val storedRef = parseStoredPrivateKeyRefOrNull(key, storedValue, keyValueStorage::remove)
-                ?: return null
-            if (storedRef is PrivateKeyRef.Exported) {
-                savePrivateKeyRef(key, storedRef)
-            }
-            return storedRef
-        }
-
-        val storedValue = secureKeyValueStorage.getStringOrNull(key) ?: return null
-        val storedRef = parseStoredPrivateKeyRefOrNull(key, storedValue, secureKeyValueStorage::remove)
-            ?: return null
-        if (storedRef is PrivateKeyRef.PlatformAlias) {
-            savePrivateKeyRef(key, storedRef)
-        }
-        return storedRef
+        val value = readKey(key) ?: return null
+        return PrivateKeyRef.deserialize(value)
     }
 
     private suspend fun savePrivateKeyRef(key: String, privateKeyRef: PrivateKeyRef) {
-        when (privateKeyRef) {
-            is PrivateKeyRef.Exported -> {
-                secureKeyValueStorage.putString(key, privateKeyRef.serialize())
-                keyValueStorage.remove(key)
-            }
-            is PrivateKeyRef.PlatformAlias -> {
-                keyValueStorage.putString(key, privateKeyRef.serialize())
-                secureKeyValueStorage.remove(key)
-            }
-        }
+        writeKey(key, privateKeyRef.serialize())
     }
 
-    private suspend fun removePrivateKeyRef(key: String) {
-        keyValueStorage.remove(key)
-        secureKeyValueStorage.remove(key)
-    }
+    private suspend fun readKey(key: String): String? = secureKeyValueStorage.getStringOrNull(key)
 
-    private suspend fun parseStoredPrivateKeyRefOrNull(
-        key: String,
-        storedValue: String,
-        removeInvalidValue: suspend (String) -> Unit,
-    ): PrivateKeyRef? {
-        return runCatching {
-            PrivateKeyRef.deserialize(storedValue)
-        }.getOrElse {
-            removeInvalidValue(key)
-            null
-        }
-    }
+    private suspend fun writeKey(key: String, value: String) = secureKeyValueStorage.putString(key, value)
+
+    private suspend fun removeKey(key: String) = secureKeyValueStorage.remove(key)
 
     private companion object {
         private const val CURRENT_USER_ID = "chat.keys.current_user.id"

@@ -154,6 +154,8 @@ internal actual fun loadVideoThumbnail(localUri: String, maxSidePx: Int): ByteAr
     return AndroidChatPlatformBridge.loadVideoThumbnail(localUri, maxSidePx)
 }
 
+internal actual val videoPlayerOverlaysCompose: Boolean = false
+
 @Composable
 @OptIn(UnstableApi::class)
 internal actual fun PlatformVideoPlayer(

@@ -9,6 +9,8 @@ import org.debs.kalog.feature.chat.domain.model.InvitationStatus
 import org.debs.kalog.feature.chat.domain.model.PreparedChatAttachment
 import org.debs.kalog.feature.chat.presentation.text.UiText
 
+internal const val failedMessageExitMillis = 260
+
 data class ChatDetailsUiState(
     val title: String = "",
     val subtitle: String = "",
@@ -25,7 +27,8 @@ data class ChatDetailsUiState(
     val isLoadingMoreMessages: Boolean = false,
     val invitationStatus: InvitationStatus = InvitationStatus.None,
     val isProcessingInvitation: Boolean = false,
-    val syncState: ChatSyncUiState = ChatSyncUiState.Idle,
+    val isSyncRetrying: Boolean = false,
+    val departingFailedIds: Set<String> = emptySet(),
 ) {
     val canSend: Boolean
         get() = (draft.isNotBlank() || pendingAttachments.isNotEmpty()) &&
@@ -81,10 +84,4 @@ sealed interface ChatDetailsEffect {
     data class ShowError(val message: UiText) : ChatDetailsEffect
 
     data class ShowMessage(val message: UiText) : ChatDetailsEffect
-}
-
-enum class ChatSyncUiState {
-    Idle,
-    Refreshing,
-    Offline,
 }

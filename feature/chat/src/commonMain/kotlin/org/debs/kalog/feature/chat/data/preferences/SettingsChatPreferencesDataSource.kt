@@ -111,6 +111,13 @@ class SettingsChatPreferencesDataSource(
         keyValueStorage.putString(DESKTOP_AUTOSTART_ENABLED, if (enabled) "true" else "false")
     }
 
+    override suspend fun isAccountCreationPending(): Boolean =
+        keyValueStorage.getStringOrNull(ACCOUNT_ONBOARDING_COMPLETED) == "creating"
+
+    override suspend fun markAccountCreationPending() {
+        keyValueStorage.putString(ACCOUNT_ONBOARDING_COMPLETED, "creating")
+    }
+
     override suspend fun isAccountOnboardingCompleted(): Boolean {
         return keyValueStorage.getStringOrNull(ACCOUNT_ONBOARDING_COMPLETED) == "true"
     }

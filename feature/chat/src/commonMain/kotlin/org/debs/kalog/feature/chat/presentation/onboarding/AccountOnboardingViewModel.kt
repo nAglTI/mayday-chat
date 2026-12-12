@@ -56,8 +56,10 @@ class AccountOnboardingViewModel(
                 if (completed && !hasLocalAccount) {
                     chatPreferencesDataSource.setAccountOnboardingCompleted(false)
                 }
+                val pending = chatPreferencesDataSource.isAccountCreationPending()
                 _state.update {
                     it.copy(
+                        creationPending = pending,
                         isChecking = false,
                         isReady = completed && hasLocalAccount,
                     )
@@ -71,32 +73,51 @@ class AccountOnboardingViewModel(
     }
 
     private fun createNewAccount() {
+        val current = state.value
+        if (current.isChecking || current.isReady || current.isCreating || current.isImporting) return
+        _state.update { it.copy(isCreating = true, error = null, message = null) }
+
         viewModelScope.launch {
             try {
-                clearAllChatDataUseCase()
-                val userId = getCurrentUserIdUseCase()?.ifBlank { null }
-                check(userId != null && hasLocalAccount())
+                if (!chatPreferencesDataSource.isAccountCreationPending()) {
+                    clearAllChatDataUseCase()
+                    chatPreferencesDataSource.markAccountCreationPending()
+                    _state.update { it.copy(creationPending = true) }
+                }
+                check(!getCurrentUserIdUseCase().isNullOrBlank() && hasLocalAccount())
                 ensureSelfChatUseCase()
                 chatPreferencesDataSource.setAccountOnboardingCompleted(true)
-                _state.update { it.copy(isReady = true) }
+                _state.update { it.copy(isCreating = false, creationPending = false, isReady = true) }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Throwable) {
-                _state.update {
-                    it.copy(
-                        error = uiText(Res.string.could_not_prepare_new_account),
-                    )
-                }
+                val message = creationFailureMessage()
+                _state.update { it.copy(isCreating = false, error = message) }
             }
         }
     }
 
+    private suspend fun creationFailureMessage() = try {
+        when {
+            !state.value.creationPending -> uiText(Res.string.could_not_prepare_new_account)
+            !hasAccountKeys() -> uiText(Res.string.could_not_prepare_account_keys)
+            chatKeyStore.currentUserId().isNullOrBlank() || chatKeyStore.serverPublicKey().isNullOrBlank() ->
+                uiText(Res.string.account_registration_unconfirmed)
+            else -> uiText(Res.string.could_not_finish_personal_chat)
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        uiText(Res.string.could_not_prepare_account_keys)
+    }
+
     private fun importBackup() {
-        val password = state.value.importPassword
-        if (password.isBlank() || state.value.isImporting) return
+        val current = state.value
+        val password = current.importPassword
+        if (password.isBlank() || current.isChecking || current.isReady || current.isImporting || current.isCreating) return
+        _state.update { it.copy(isImporting = true, error = null, message = null) }
 
         viewModelScope.launch {
-            _state.update { it.copy(isImporting = true, error = null, message = null) }
             try {
                 val result = accountBackupManager.importAccountFromPicker(password)
                 if (result == null) {
@@ -133,12 +154,11 @@ class AccountOnboardingViewModel(
         }
     }
 
-    private suspend fun hasLocalAccount(): Boolean {
-        val userId = chatKeyStore.currentUserId()?.ifBlank { null } ?: return false
-        val publicKey = chatKeyStore.currentUserPublicKey()?.ifBlank { null } ?: return false
-        val privateKeyRef = chatKeyStore.currentUserPrivateKeyRef() ?: return false
-        return userId.isNotBlank() && publicKey.isNotBlank() && privateKeyRef.serialize().isNotBlank()
-    }
+    private suspend fun hasLocalAccount(): Boolean =
+        !chatKeyStore.currentUserId().isNullOrBlank() && !chatKeyStore.serverPublicKey().isNullOrBlank() && hasAccountKeys()
+
+    private suspend fun hasAccountKeys(): Boolean =
+        !chatKeyStore.currentUserPublicKey().isNullOrBlank() && !chatKeyStore.currentUserPrivateKeyRef()?.serialize().isNullOrBlank()
 
     private companion object {
         private fun importBackupFailedMessage() = uiText(Res.string.could_not_import_backup)

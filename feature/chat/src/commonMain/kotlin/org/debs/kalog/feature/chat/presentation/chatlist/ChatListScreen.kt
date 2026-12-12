@@ -1,5 +1,7 @@
 package org.debs.kalog.feature.chat.presentation.chatlist
 
+import org.debs.kalog.feature.chat.presentation.media.LocalChatProfile
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,6 +53,7 @@ import org.debs.kalog.feature.chat.presentation.components.AvatarBadge
 import org.debs.kalog.feature.chat.presentation.components.SavedMessagesAvatar
 import org.debs.kalog.feature.chat.presentation.text.asString
 import org.debs.kalog.feature.chat.presentation.text.rawText
+import org.debs.kalog.feature.chat.localization.chatLocalized
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -205,8 +208,9 @@ private fun ChatListRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val author = if (item.lastMessageIsMine) LocalChatProfile.current.name else item.previewAuthor?.asString()
                 Text(
-                    text = item.previewAuthor?.let { "${it.asString()}: ${item.preview.asString()}" }
+                    text = author?.let { "$it: ${item.preview.asString()}" }
                         ?: item.preview.asString(),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -235,6 +239,14 @@ private fun ChatListRow(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                if (item.activeVoiceRooms > 0) {
+                    Text(chatLocalized("In voice", "В голосовых") + " · " + item.voiceParticipants,
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    if (item.activeVoiceRooms > 1) Text(chatLocalized("Rooms", "Комнаты") + " · " + item.activeVoiceRooms,
+                        style = MaterialTheme.typography.labelSmall)
+                    if (item.screenShares > 0) Text(chatLocalized("Live screens", "Демонстрации") + " · " + item.screenShares,
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
                 if (item.unreadCount > 0) {
                     Box(

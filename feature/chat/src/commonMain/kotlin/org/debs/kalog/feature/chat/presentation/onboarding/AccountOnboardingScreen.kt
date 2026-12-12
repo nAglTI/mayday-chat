@@ -152,7 +152,7 @@ fun AccountOnboardingScreen(
                     )
                     Button(
                         onClick = onImportClick,
-                        enabled = !state.isImporting && state.importPassword.isNotBlank(),
+                        enabled = !state.isCreating && !state.isImporting && state.importPassword.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
                         shape = CircleShape,
                     ) {
@@ -180,10 +180,16 @@ fun AccountOnboardingScreen(
 
             OutlinedButton(
                 onClick = onCreateNewClick,
+                enabled = !state.isCreating && !state.isImporting,
                 modifier = Modifier.fillMaxWidth(),
                 shape = CircleShape,
             ) {
-                Text(stringResource(Res.string.create_new_account))
+                val label = when {
+                    state.isCreating -> Res.string.creating_account
+                    state.creationPending -> Res.string.resume_account_creation
+                    else -> Res.string.create_new_account
+                }
+                Text(stringResource(label))
             }
 
             state.message?.let { message ->

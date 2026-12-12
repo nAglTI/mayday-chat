@@ -9,6 +9,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import android.view.KeyEvent
+import android.view.MotionEvent
+import org.debs.kalog.feature.chat.presentation.media.RoomTalkButtons
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -55,6 +58,15 @@ class MainActivity : FragmentActivity() {
         }
 
         requestStartupUnlock()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent) = RoomTalkButtons.key(event) || super.dispatchKeyEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent) = RoomTalkButtons.mouse(event) || super.dispatchGenericMotionEvent(event)
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) RoomTalkButtons.releaseKeys()
+        super.onWindowFocusChanged(hasFocus)
     }
 
     override fun onResume() {

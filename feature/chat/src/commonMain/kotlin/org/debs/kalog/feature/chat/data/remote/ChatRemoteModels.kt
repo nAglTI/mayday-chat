@@ -24,6 +24,7 @@ data class RemoteChatUser(
     val publicKey: String,
 )
 
+@kotlinx.serialization.Serializable
 data class RemoteMessage(
     val id: String,
     val chatId: String,

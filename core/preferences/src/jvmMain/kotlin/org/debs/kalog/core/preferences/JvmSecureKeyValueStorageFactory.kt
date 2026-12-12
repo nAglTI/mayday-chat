@@ -14,6 +14,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
+import java.util.UUID
 import java.util.prefs.Preferences
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -51,26 +52,11 @@ private class WindowsDpapiSecureKeyValueStorage(
     private val entropy = "$applicationId.$name.secure-storage".toByteArray(StandardCharsets.UTF_8)
 
     override suspend fun getStringOrNull(key: String): String? {
-        val storedValue = preferences.get(key, null) ?: return null
-        if (!storedValue.startsWith(PROTECTED_VALUE_PREFIX)) {
-            remove(key)
-            return null
-        }
-
-        val encryptedValue = runCatching {
-            Base64.getDecoder().decode(storedValue.removePrefix(PROTECTED_VALUE_PREFIX))
-        }.getOrNull() ?: return null
-
-        val decryptedValue = runCatching {
-            Crypt32Util.cryptUnprotectData(
-                encryptedValue,
-                entropy,
-                CRYPTPROTECT_UI_FORBIDDEN,
-                null,
-            )
-        }.getOrNull() ?: return null
-
-        return decryptedValue.toString(StandardCharsets.UTF_8)
+        val storedValue = preferences.vaultValue(storageKey(key)) ?: return null
+        require(storedValue.startsWith(PROTECTED_VALUE_PREFIX)) { "Invalid secure storage entry." }
+        val encryptedValue = Base64.getDecoder().decode(storedValue.removePrefix(PROTECTED_VALUE_PREFIX))
+        val decryptedValue = Crypt32Util.cryptUnprotectData(encryptedValue, entropy, CRYPTPROTECT_UI_FORBIDDEN, null)
+        return try { decryptedValue.toString(StandardCharsets.UTF_8) } finally { decryptedValue.fill(0) }
     }
 
     override suspend fun putString(key: String, value: String) {
@@ -81,18 +67,21 @@ private class WindowsDpapiSecureKeyValueStorage(
             SECURE_STORAGE_DESCRIPTION,
             null,
         )
-        preferences.put(key, PROTECTED_VALUE_PREFIX + Base64.getEncoder().encodeToString(encryptedValue))
-        preferences.flush()
+        preferences.setVaultValue(storageKey(key), PROTECTED_VALUE_PREFIX + Base64.getEncoder().encodeToString(encryptedValue))
     }
 
     override suspend fun remove(key: String) {
-        preferences.remove(key)
-        preferences.flush()
+        preferences.setVaultValue(storageKey(key), null)
     }
 
     override suspend fun clear() {
-        preferences.clear()
-        preferences.flush()
+        preferences.clearVault()
+    }
+
+    private fun storageKey(key: String): String {
+        if (key.length <= Preferences.MAX_KEY_LENGTH) return key
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(StandardCharsets.UTF_8))
+        return "long-key." + Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
     }
 
     private companion object {
@@ -113,13 +102,9 @@ private class MacOsKeychainVaultSecureKeyValueStorage(
 
     override suspend fun getStringOrNull(key: String): String? {
         val preferenceKey = vaultPreferenceKey(key)
-        val storedValue = preferences.get(preferenceKey, null)
+        val storedValue = preferences.vaultValue(preferenceKey)
         if (storedValue != null) {
-            return decryptValue(storedValue).getOrElse {
-                preferences.remove(preferenceKey)
-                preferences.flush()
-                null
-            }
+            return decryptValue(storedValue).getOrThrow()
         }
 
         val legacyValue = keychain.getStringOrNull(key) ?: return null
@@ -129,20 +114,17 @@ private class MacOsKeychainVaultSecureKeyValueStorage(
     }
 
     override suspend fun putString(key: String, value: String) {
-        preferences.put(vaultPreferenceKey(key), encryptValue(value))
-        preferences.flush()
+        preferences.setVaultValue(vaultPreferenceKey(key), encryptValue(value))
         keychain.remove(key)
     }
 
     override suspend fun remove(key: String) {
-        preferences.remove(vaultPreferenceKey(key))
-        preferences.flush()
+        preferences.setVaultValue(vaultPreferenceKey(key), null)
         keychain.remove(key)
     }
 
     override suspend fun clear() {
-        preferences.clear()
-        preferences.flush()
+        preferences.clearVault()
         keychain.clear()
         cachedMasterKey = null
     }
@@ -215,6 +197,53 @@ private class MacOsKeychainVaultSecureKeyValueStorage(
         private const val AES_GCM_NONCE_BYTES = 12
         private const val AES_GCM_TAG_BITS = 128
     }
+}
+
+private const val VAULT_PARTS = "ciphertext-parts"
+private const val VAULT_PARTS_PREFIX = "parts:v1:"
+
+private fun Preferences.partsNode(value: String?): Preferences? {
+    if (value == null || !value.startsWith(VAULT_PARTS_PREFIX)) return null
+    val generation = UUID.fromString(value.removePrefix(VAULT_PARTS_PREFIX))
+    val path = "$VAULT_PARTS/$generation"
+    check(nodeExists(path)) { "Secure storage entry is incomplete." }
+    return node(path)
+}
+
+private fun Preferences.vaultValue(key: String): String? = synchronized(this) {
+    val value = get(key, null) ?: return@synchronized null
+    val parts = partsNode(value) ?: return@synchronized value
+    val count = parts.getInt("count", 0)
+    check(count > 0) { "Secure storage entry is incomplete." }
+    buildString {
+        repeat(count) { index -> append(checkNotNull(parts.get(index.toString(), null))) }
+    }
+}
+
+private fun Preferences.setVaultValue(key: String, value: String?) = synchronized(this) {
+    val old = partsNode(get(key, null))
+    when {
+        value == null -> remove(key)
+        value.length <= Preferences.MAX_VALUE_LENGTH -> put(key, value)
+        else -> {
+            val generation = UUID.randomUUID()
+            val parts = node("$VAULT_PARTS/$generation")
+            val chunks = value.chunked(Preferences.MAX_VALUE_LENGTH)
+            chunks.forEachIndexed { index, chunk -> parts.put(index.toString(), chunk) }
+            parts.putInt("count", chunks.size)
+            parts.flush()
+            put(key, "$VAULT_PARTS_PREFIX$generation")
+        }
+    }
+    flush()
+    old?.removeNode()
+    Unit
+}
+
+private fun Preferences.clearVault() = synchronized(this) {
+    clear()
+    if (nodeExists(VAULT_PARTS)) node(VAULT_PARTS).removeNode()
+    flush()
 }
 
 private class MacOsKeychainSecureKeyValueStorage(

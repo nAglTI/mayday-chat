@@ -6,4 +6,6 @@ class ObserveChatDetailsUseCase(
     private val repository: ChatRepository,
 ) {
     operator fun invoke(chatId: String) = repository.observeChat(chatId)
+
+    fun observeSyncRetrying() = repository.observeSyncRetrying()
 }

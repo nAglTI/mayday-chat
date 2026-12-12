@@ -1,5 +1,7 @@
 package org.debs.kalog.feature.chat.presentation.chatinfo
 
+import org.debs.kalog.feature.chat.presentation.media.LocalChatProfile
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -63,6 +65,7 @@ fun ChatInfoScreen(
     onTitleChanged: (String) -> Unit,
     onParticipantClick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    profileApproval: @Composable () -> Unit = {},
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -85,6 +88,7 @@ fun ChatInfoScreen(
                 )
             }
 
+            if (state.type == ChatType.Personal) item { profileApproval() }
             if (state.participants.isNotEmpty()) {
                 item(key = "participants-header") {
                     Text(
@@ -307,7 +311,10 @@ private fun ParticipantRow(
     val clipboardManager = LocalClipboardManager.current
     val canCopyUserId = !participant.isCurrentUser
     var isParticipantMenuVisible by remember { mutableStateOf(false) }
-    val initials = participant.displayName
+    var editingAlias by remember(participant.userId) { mutableStateOf(false) }
+    if (editingAlias) org.debs.kalog.feature.chat.presentation.components.AliasDialog(participant.userId) { editingAlias = false }
+    val name = if (participant.isCurrentUser) LocalChatProfile.current.name else org.debs.kalog.feature.chat.presentation.components.profileName(participant.userId, participant.displayName)
+    val initials = name
         .split(" ")
         .filter { it.isNotBlank() }
         .take(2)
@@ -357,16 +364,12 @@ private fun ParticipantRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AvatarBadge(
-                    avatar = AvatarSpec(initials = initials, accent = accent),
+                    avatar = AvatarSpec(initials = initials, accent = accent, userId = participant.userId),
                     modifier = Modifier.size(44.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (participant.isCurrentUser) {
-                            "${participant.displayName} (${stringResource(Res.string.you_lowercase)})"
-                        } else {
-                            participant.displayName
-                        },
+                        text = name,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onBackground,
@@ -387,6 +390,8 @@ private fun ParticipantRow(
             expanded = isParticipantMenuVisible,
             onDismissRequest = { isParticipantMenuVisible = false },
         ) {
+            DropdownMenuItem(text = { Text(org.debs.kalog.feature.chat.localization.chatLocalized("Local name", "Локальное имя")) },
+                onClick = { isParticipantMenuVisible = false; editingAlias = true })
             DropdownMenuItem(
                 text = { Text(stringResource(Res.string.copy_uuid)) },
                 onClick = {

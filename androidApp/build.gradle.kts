@@ -27,7 +27,14 @@ android {
     namespace = "org.debs.kalog"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
 
+    ndkVersion = "30.0.16248370"
+    externalNativeBuild.cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+    }
+
     defaultConfig {
+        externalNativeBuild.cmake.arguments += "-DANDROID_STL=c++_static"
         applicationId = "org.debs.kalog"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
@@ -36,6 +43,8 @@ android {
     }
     packaging {
         resources {
+            excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            merges += "/META-INF/LICENSE.md"
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
@@ -45,6 +54,7 @@ android {
         }
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
@@ -68,6 +78,7 @@ androidComponents {
 }
 
 dependencies {
+    coreLibraryDesugaring(libs.desugar.jdk)
     implementation(projects.composeApp)
     implementation(projects.feature.chat)
     implementation(libs.androidx.activity.compose)

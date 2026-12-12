@@ -23,6 +23,8 @@ class AccountBackupManager(
     private val fileManager: AccountBackupFileManager,
     private val encryptionService: EncryptionService,
     private val json: Json,
+    private val vault: org.debs.kalog.core.preferences.SecureKeyValueStorage? = null,
+    private val exportProfile: (suspend () -> String)? = null,
 ) {
     fun observeStatus(): Flow<AccountBackupStatus> {
         return combine(
@@ -62,13 +64,15 @@ class AccountBackupManager(
         val payload = AccountBackupPayload(
             exportedAtEpochMillis = exportedAt,
             keys = snapshot,
+            privateProfile = exportProfile?.invoke(),
             preferences = keySnapshot.toPreferencesBackup(),
         )
         val plaintext = json.encodeToString(payload).encodeToByteArray()
-        val encryptedBytes = PasswordProtectedAesGcmFile.encrypt(
-            plaintext = plaintext,
-            password = password,
-        )
+        val encryptedBytes = try {
+            PasswordProtectedAesGcmFile.encrypt(plaintext = plaintext, password = password)
+        } finally {
+            plaintext.fill(0)
+        }
         val fileName = buildFileName(snapshot.currentUserId, exportedAt)
         val file = requireNotNull(fileManager.saveBackupFile(fileName, encryptedBytes)) {
             chatLocalized(
@@ -110,7 +114,8 @@ class AccountBackupManager(
             bytes = encryptedBytes,
             password = password,
         )
-        val payload = json.decodeFromString<AccountBackupPayload>(plaintext.decodeToString())
+        val payload = try { json.decodeFromString<AccountBackupPayload>(plaintext.decodeToString()) }
+        finally { plaintext.fill(0) }
         require(payload.schemaVersion == ACCOUNT_BACKUP_SCHEMA_VERSION) {
             chatLocalized(
                 en = "Account backup version is not supported.",
@@ -121,6 +126,7 @@ class AccountBackupManager(
         try {
             chatRepository.clearAllData()
             chatKeyStore.importSnapshot(platformImport.snapshot)
+            payload.privateProfile?.let { vault?.putString("profile.v1.${platformImport.snapshot.currentUserId}", it) }
             chatPreferencesDataSource.importBackup(payload.preferences)
         } catch (error: Throwable) {
             platformImport.deleteImportedPrivateKeys()

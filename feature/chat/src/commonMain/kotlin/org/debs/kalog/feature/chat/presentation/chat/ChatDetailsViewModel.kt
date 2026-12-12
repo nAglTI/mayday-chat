@@ -21,6 +21,7 @@ import org.debs.kalog.feature.chat.domain.model.ChatAttachment
 import org.debs.kalog.feature.chat.domain.model.ChatMessage
 import org.debs.kalog.feature.chat.domain.model.DeliveryStatus
 import org.debs.kalog.feature.chat.domain.model.PreparedChatAttachment
+import org.debs.kalog.feature.chat.domain.repository.ChatInvitationKeyPending
 import org.debs.kalog.feature.chat.domain.usecase.AcceptChatInvitationUseCase
 import org.debs.kalog.feature.chat.domain.usecase.DeclineChatInvitationUseCase
 import org.debs.kalog.feature.chat.domain.usecase.InviteUserToChatUseCase
@@ -28,15 +29,15 @@ import org.debs.kalog.feature.chat.domain.usecase.LoadMoreChatMessagesUseCase
 import org.debs.kalog.feature.chat.domain.usecase.ObserveChatDetailsUseCase
 import org.debs.kalog.feature.chat.domain.usecase.OpenChatUseCase
 import org.debs.kalog.feature.chat.domain.usecase.PrepareChatAttachmentUseCase
-import org.debs.kalog.feature.chat.domain.usecase.RefreshChatMessagesUseCase
 import org.debs.kalog.feature.chat.domain.usecase.RequestChatAttachmentDownloadUseCase
 import org.debs.kalog.feature.chat.domain.usecase.SendChatMessageUseCase
+import org.debs.kalog.feature.chat.localization.chatLocalized
+import org.debs.kalog.feature.chat.presentation.text.rawText
 import org.debs.kalog.feature.chat.presentation.text.UiText
 import org.debs.kalog.feature.chat.presentation.text.uiText
 import mayday_chat.feature.chat.generated.resources.Res
 import mayday_chat.feature.chat.generated.resources.*
 import kotlin.time.Clock
-import kotlin.time.Duration.Companion.milliseconds
 
 class ChatDetailsViewModel(
     private val chatId: String,
@@ -44,7 +45,6 @@ class ChatDetailsViewModel(
     private val openChatUseCase: OpenChatUseCase,
     private val sendChatMessageUseCase: SendChatMessageUseCase,
     private val prepareChatAttachmentUseCase: PrepareChatAttachmentUseCase,
-    private val refreshChatMessagesUseCase: RefreshChatMessagesUseCase,
     private val loadMoreChatMessagesUseCase: LoadMoreChatMessagesUseCase,
     private val inviteUserToChatUseCase: InviteUserToChatUseCase,
     private val acceptChatInvitationUseCase: AcceptChatInvitationUseCase,
@@ -63,7 +63,6 @@ class ChatDetailsViewModel(
     private var optimisticMessages: List<OptimisticChatMessage> = emptyList()
     private var nextOptimisticMessageIndex = 0L
     private var prepareAttachmentJob: Job? = null
-    private var refreshMessagesJob: Job? = null
     private var loadMoreMessagesJob: Job? = null
     private var inviteUserJob: Job? = null
     private var invitationJob: Job? = null
@@ -72,8 +71,12 @@ class ChatDetailsViewModel(
     init {
         startSendMessageQueue()
         openChat()
-        startRecentMessageRefresh()
         observeChat()
+        viewModelScope.launch {
+            observeChatDetailsUseCase.observeSyncRetrying().collect { retrying ->
+                _state.update { it.copy(isSyncRetrying = retrying) }
+            }
+        }
     }
 
     fun onEvent(event: ChatDetailsEvent) {
@@ -129,24 +132,6 @@ class ChatDetailsViewModel(
                         )
                     }
                 }
-            }
-        }
-    }
-
-    private fun startRecentMessageRefresh() {
-        refreshMessagesJob?.cancel()
-        refreshMessagesJob = viewModelScope.launch {
-            while (true) {
-                try {
-                    _state.update { it.copy(syncState = ChatSyncUiState.Refreshing) }
-                    refreshChatMessagesUseCase(chatId)
-                    _state.update { it.copy(syncState = ChatSyncUiState.Idle) }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Throwable) {
-                    _state.update { it.copy(syncState = ChatSyncUiState.Offline) }
-                }
-                delay(RECENT_MESSAGE_REFRESH_INTERVAL_MS.milliseconds)
             }
         }
     }
@@ -210,7 +195,7 @@ class ChatDetailsViewModel(
     }
 
     private suspend fun enqueueOutgoingMessages(messages: List<OutgoingMessageDraft>) {
-        var failedToQueue = false
+        val failedToQueue = mutableListOf<String>()
         optimisticMessagesMutex.withLock {
             val knownMessageIds = observedMessages.mapTo(mutableSetOf()) { message -> message.id }
             val queuedMessages = messages.map { draft ->
@@ -236,22 +221,12 @@ class ChatDetailsViewModel(
             }
             queuedMessages.forEach { message ->
                 if (sendMessageQueue.trySend(message).isFailure) {
-                    failedToQueue = true
-                    optimisticMessages = optimisticMessages.filterNot { optimisticMessage ->
-                        optimisticMessage.queueId == message.id
-                    }
-                }
-            }
-            if (failedToQueue) {
-                _state.update {
-                    it.copy(
-                        messages = messagesWithOptimisticMessagesLocked(),
-                        isSendingMessage = hasSendingOptimisticMessagesLocked(),
-                    )
+                    failedToQueue += message.id
                 }
             }
         }
-        if (failedToQueue) {
+        if (failedToQueue.isNotEmpty()) {
+            failedToQueue.forEach { markOptimisticMessageFailed(it) }
             _effect.emit(ChatDetailsEffect.ShowError(sendMessageError()))
         }
     }
@@ -262,6 +237,22 @@ class ChatDetailsViewModel(
 
     private suspend fun markOptimisticMessageFailed(messageId: String) {
         updateOptimisticMessageStatus(messageId, DeliveryStatus.Failed)
+        viewModelScope.launch {
+            delay(30_000)
+            optimisticMessagesMutex.withLock {
+                if (optimisticMessages.none { it.queueId == messageId && it.message.deliveryStatus == DeliveryStatus.Failed }) return@launch
+                _state.update { it.copy(departingFailedIds = it.departingFailedIds + messageId) }
+            }
+            delay(failedMessageExitMillis.toLong())
+            optimisticMessagesMutex.withLock {
+                optimisticMessages = optimisticMessages.filterNot {
+                    it.queueId == messageId && it.message.deliveryStatus == DeliveryStatus.Failed
+                }
+                _state.update {
+                    it.copy(messages = messagesWithOptimisticMessagesLocked(), departingFailedIds = it.departingFailedIds - messageId)
+                }
+            }
+        }
     }
 
     private suspend fun updateOptimisticMessageStatus(messageId: String, status: DeliveryStatus) {
@@ -360,7 +351,7 @@ class ChatDetailsViewModel(
     private fun QueuedOutgoingMessage.toOptimisticMessage(): ChatMessage.User {
         return ChatMessage.User(
             id = id,
-            sender = CURRENT_USER_SENDER,
+            sender = "",
             body = plainText,
             timestamp = currentMessageTimestamp(),
             isMine = true,
@@ -506,8 +497,16 @@ class ChatDetailsViewModel(
                 acceptChatInvitationUseCase(chatId)
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Throwable) {
-                // TODO surface invitation errors in the UI when the product error model is ready.
+            } catch (_: ChatInvitationKeyPending) {
+                _effect.emit(ChatDetailsEffect.ShowMessage(rawText(chatLocalized(
+                    "Waiting for the chat key from your other device.",
+                    "Ожидаем ключ чата с другого вашего устройства.",
+                ))))
+            } catch (_: Exception) {
+                _effect.emit(ChatDetailsEffect.ShowError(rawText(chatLocalized(
+                    "Could not accept the invitation. Please try again.",
+                    "Не удалось принять приглашение. Попробуйте ещё раз.",
+                ))))
             } finally {
                 _state.update { it.copy(isProcessingInvitation = false) }
             }
@@ -578,9 +577,7 @@ class ChatDetailsViewModel(
     )
 
     private companion object {
-        private const val CURRENT_USER_SENDER = "You"
         private const val MAX_ATTACHMENTS_PER_MESSAGE = 10
-        private const val RECENT_MESSAGE_REFRESH_INTERVAL_MS = 2_000L
 
         private fun sendMessageError(): UiText = uiText(Res.string.send_message_failed)
 

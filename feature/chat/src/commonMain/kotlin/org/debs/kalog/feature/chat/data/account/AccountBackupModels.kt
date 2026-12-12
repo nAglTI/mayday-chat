@@ -9,6 +9,7 @@ data class AccountBackupPayload(
     val exportedAtEpochMillis: Long,
     val keys: ChatKeySnapshot,
     val preferences: AccountPreferencesBackup = AccountPreferencesBackup(),
+    val privateProfile: String? = null,
 )
 
 @Serializable

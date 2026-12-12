@@ -42,6 +42,8 @@ internal expect fun loadImagePreview(
 
 internal expect fun loadVideoThumbnail(localUri: String, maxSidePx: Int): ByteArray?
 
+internal expect val videoPlayerOverlaysCompose: Boolean
+
 @Composable
 internal expect fun PlatformVideoPlayer(
     localUri: String,

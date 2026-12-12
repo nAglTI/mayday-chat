@@ -73,8 +73,7 @@
     <string name="voice_recording_unavailable">Запись голоса недоступна.</string>
     <string name="scroll_to_bottom">Прокрутить вниз</string>
     <string name="loading_older_messages">Загружаем старые сообщения...</string>
-    <string name="syncing_messages">Обновление...</string>
-    <string name="chat_offline">Нет сети</string>
+    <string name="chat_offline">Сбой синхронизации. Повторяем…</string>
     <string name="copy_text">Копировать текст</string>
     <string name="play_video">Воспроизвести видео</string>
     <string name="image">Изображение</string>
@@ -164,6 +163,11 @@
     <string name="imported_account_with_device_bound_warning">Импортирован аккаунт %1$s. Некоторые ключи настольной версии привязаны к устройству и могут использоваться только там, где эти системные ключи ещё существуют.</string>
     <string name="could_not_import_backup">Не удалось импортировать эту резервную копию. Создайте новую копию на исходном устройстве или создайте новый аккаунт.</string>
     <string name="could_not_prepare_new_account">Не удалось подготовить новый аккаунт.</string>
+    <string name="creating_account">Создание аккаунта…</string>
+    <string name="resume_account_creation">Продолжить создание аккаунта</string>
+    <string name="could_not_prepare_account_keys">Не удалось подготовить ключи в защищённом хранилище устройства.</string>
+    <string name="account_registration_unconfirmed">Сервер не подтвердил регистрацию. Проверьте подключение к серверу и повторите попытку.</string>
+    <string name="could_not_finish_personal_chat">Аккаунт зарегистрирован. Не удалось завершить настройку личного чата. Нажмите «Продолжить создание аккаунта».</string>
     <string name="unknown_error">неизвестная ошибка</string>
     <string name="send_message_failed">Не удалось зашифровать или отправить сообщение. Ничего не отправлено.</string>
     <string name="prepare_attachment_failed">Не удалось подготовить или загрузить одно или несколько вложений.</string>

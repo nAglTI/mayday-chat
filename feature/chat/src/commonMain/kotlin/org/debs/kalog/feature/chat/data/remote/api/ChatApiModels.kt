@@ -114,6 +114,7 @@ data class MessageResponseDto(
 @Serializable
 data class PollMessagesRequestDto(
     @SerialName("since") val since: String,
+    @SerialName("presence_id") val presenceId: String? = null,
 )
 
 @Serializable

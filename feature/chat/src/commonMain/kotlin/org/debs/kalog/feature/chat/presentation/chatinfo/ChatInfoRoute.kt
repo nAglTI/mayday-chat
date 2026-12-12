@@ -35,6 +35,7 @@ fun ChatInfoRoute(
     ChatInfoScreen(
         state = state,
         onBack = onBack,
+        profileApproval = { org.debs.kalog.feature.chat.presentation.settings.ProfileFriendApproval(chatId) },
         onTitleChanged = { newTitle ->
             viewModel.onEvent(ChatInfoEvent.TitleChanged(newTitle))
         },

@@ -9,7 +9,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.debs.kalog.core.crypto.EncryptionService
 import org.debs.kalog.feature.chat.data.currentUserDisplayName
-import org.debs.kalog.feature.chat.data.isCurrentUserDisplayName
 import org.debs.kalog.feature.chat.data.cache.CachedChatAttachment
 import org.debs.kalog.feature.chat.data.cache.ChatAttachmentFileCache
 import org.debs.kalog.feature.chat.data.cache.NoOpChatAttachmentFileCache
@@ -19,7 +18,7 @@ import org.debs.kalog.feature.chat.data.local.LocalChatMessage
 import org.debs.kalog.feature.chat.data.local.LocalChatThread
 import org.debs.kalog.feature.chat.data.preferences.ChatPreferencesDataSource
 import org.debs.kalog.feature.chat.data.remote.ChatRemoteDataSource
-import org.debs.kalog.feature.chat.data.remote.NicknameProvidedServiceData
+import org.debs.kalog.feature.chat.data.profile.ProfileStore
 import org.debs.kalog.feature.chat.data.remote.RemoteChatUser
 import org.debs.kalog.feature.chat.data.remote.RemoteMessage
 import org.debs.kalog.feature.chat.data.remote.ServiceMessageData
@@ -205,6 +204,8 @@ private fun String.toChatAttachmentKind(): ChatAttachmentKind {
 }
 
 internal suspend fun LocalChatThread.toDomain(
+    profiles: ProfileStore? = null,
+    directPeer: String? = null,
     hasMoreMessages: Boolean = false,
     isLoadingMoreMessages: Boolean = false,
     chatMessageCipher: ChatMessageCipher,
@@ -216,18 +217,21 @@ internal suspend fun LocalChatThread.toDomain(
     attachmentLoadStates: Map<String, ChatAttachmentLoadState> = emptyMap(),
     loadAttachmentFiles: Boolean = false,
 ): ChatThread {
+    val displayTitle = directPeer?.let { peer -> profiles?.displayNameOrNull(peer) } ?: title
     return ChatThread(
         id = id,
-        title = title,
+        title = displayTitle,
         subtitle = subtitle,
         type = typeRaw.toChatType(),
         avatar = AvatarSpec(
-            initials = buildAvatarInitials(title).takeUnless { it == "--" } ?: avatarInitials,
+            userId = directPeer,
+            initials = buildAvatarInitials(displayTitle).takeUnless { it == "--" } ?: avatarInitials,
             accent = avatarAccent,
         ),
         unreadCount = unreadCount,
         messages = messages.mapNotNull { message ->
             message.toDomain(
+                profiles = profiles,
                 chatMessageCipher = chatMessageCipher,
                 chatPreferencesDataSource = chatPreferencesDataSource,
                 remoteDataSource = remoteDataSource,
@@ -253,6 +257,7 @@ private fun String.toInvitationStatus(): InvitationStatus {
 }
 
 private suspend fun LocalChatMessage.toDomain(
+    profiles: ProfileStore? = null,
     chatMessageCipher: ChatMessageCipher,
     chatPreferencesDataSource: ChatPreferencesDataSource? = null,
     remoteDataSource: ChatRemoteDataSource? = null,
@@ -270,6 +275,7 @@ private suspend fun LocalChatMessage.toDomain(
             chatMessageCipher = chatMessageCipher,
             chatPreferencesDataSource = chatPreferencesDataSource,
             debugMode = debugMode,
+            profiles = profiles,
         ) ?: return null
         return ChatMessage.Service(
             id = id,
@@ -305,15 +311,17 @@ private suspend fun LocalChatMessage.toDomain(
             } ?: attachment.withLoadState(attachmentLoadStates[attachment.id])
         }
     }
-    val resolvedSender = if (isMine == true || isCurrentUserDisplayName(sender)) {
+    val resolvedSender = if (isMine == true) {
         currentUserDisplayName()
     } else {
         val userId = fromUserId ?: sender.orEmpty()
-        chatPreferencesDataSource?.getUserNickname(userId) ?: sender.orEmpty()
+        profiles?.displayNameOrNull(userId) ?: sender.orEmpty()
     }
     return ChatMessage.User(
         id = id,
         sender = resolvedSender,
+        senderId = fromUserId,
+        sentAtMillis = parseInstantOrNull(timestamp)?.toEpochMilliseconds(),
         body = messagePayload.messageText,
         timestamp = timestamp.toDisplayTimestamp(),
         isMine = isMine == true,
@@ -387,10 +395,12 @@ private suspend fun decodeServiceMessageBody(
     chatMessageCipher: ChatMessageCipher,
     chatPreferencesDataSource: ChatPreferencesDataSource? = null,
     debugMode: Boolean = false,
+    profiles: ProfileStore? = null,
 ): String? {
     if (chunks.isEmpty()) return if (debugMode) "" else null
 
     val eventType = chunks.first()
+    if (eventType in setOf("opaque_v1", "nickname_provided", "user_nickname_provided")) return null
     val payloadChunks = chunks.drop(1)
 
     val payload = if (payloadChunks.isNotEmpty()) {
@@ -414,7 +424,7 @@ private suspend fun decodeServiceMessageBody(
                 runCatching { Json.decodeFromString<ServiceMessageData>(it) }.getOrNull()
             }
             val displayName = data?.userID?.let { userId ->
-                chatPreferencesDataSource?.getUserNickname(userId) ?: userId.take(8)
+                profiles?.displayNameOrNull(userId) ?: chatPreferencesDataSource?.getUserNickname(userId) ?: userId
             }
             if (displayName != null) {
                 chatLocalized(
@@ -425,24 +435,6 @@ private suspend fun decodeServiceMessageBody(
                 chatLocalized(
                     en = "User joined the chat",
                     ru = "Пользователь присоединился к чату",
-                )
-            }
-        }
-
-        "user_nickname_provided",
-        "nickname_provided" -> {
-            val data = payload?.let {
-                runCatching { Json.decodeFromString<NicknameProvidedServiceData>(it) }.getOrNull()
-            }
-            if (data != null) {
-                chatLocalized(
-                    en = "${data.nickname} changed nickname",
-                    ru = "${data.nickname} изменил никнейм",
-                )
-            } else {
-                chatLocalized(
-                    en = "User changed nickname",
-                    ru = "Пользователь изменил никнейм",
                 )
             }
         }
@@ -475,12 +467,6 @@ internal fun RemoteMessage.toLocal(
 
 internal fun RemoteMessage.isServiceMessage(): Boolean {
     return type.equals("service", ignoreCase = true) || type.equals("system", ignoreCase = true)
-}
-
-internal fun RemoteMessage.isNicknameServiceMessage(): Boolean {
-    val eventType = chunks.firstOrNull()?.trim().orEmpty()
-    return isServiceMessage() &&
-        (eventType == "user_nickname_provided" || eventType == "nickname_provided")
 }
 
 internal fun String.toDisplayTimestamp(): String {

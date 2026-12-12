@@ -22,6 +22,10 @@ data class ChatListItemUiState(
     val previewAuthor: UiText?,
     val unreadCount: Int,
     val isPinned: Boolean = false,
+    val activeVoiceRooms: Int = 0,
+    val voiceParticipants: Int = 0,
+    val screenShares: Int = 0,
+    val lastMessageIsMine: Boolean = false,
 )
 
 sealed interface ChatListAvatarUiState {

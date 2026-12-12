@@ -1,16 +1,26 @@
 package org.debs.kalog.feature.chat.presentation.platform
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragData
 import androidx.compose.ui.draganddrop.dragData
-import java.awt.BorderLayout
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.GraphicsEnvironment
@@ -36,17 +46,22 @@ import javax.sound.sampled.TargetDataLine
 import javax.swing.JPanel
 import java.util.UUID
 import javax.imageio.ImageIO
+import javafx.application.Platform as FxPlatform
 import javafx.embed.swing.JFXPanel
 import javafx.scene.Scene
 import javafx.scene.layout.StackPane
 import javafx.scene.media.Media
 import javafx.scene.media.MediaPlayer
 import javafx.scene.media.MediaView
+import javafx.scene.media.VideoTrack
+import javafx.scene.paint.Color as FxColor
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.debs.kalog.feature.chat.data.cache.SecureJvmAttachmentStore
 import org.debs.kalog.feature.chat.domain.model.ChatAttachment
 import org.debs.kalog.feature.chat.domain.model.ChatAttachmentKind
+import org.debs.kalog.feature.chat.localization.chatLocalized
 
 internal actual val hasSoftwareKeyboard: Boolean = false
 
@@ -315,50 +330,111 @@ internal actual fun loadImagePreview(
 
 internal actual fun loadVideoThumbnail(localUri: String, maxSidePx: Int): ByteArray? = null
 
+internal actual val videoPlayerOverlaysCompose: Boolean = true
+
 @Composable
 internal actual fun PlatformVideoPlayer(
     localUri: String,
     fileName: String?,
     mimeType: String?,
     modifier: Modifier,
-) {
-    val playbackFile = remember(localUri, fileName, mimeType) {
-        localUri.toJvmVideoPlaybackFile(fileName = fileName, mimeType = mimeType)
-    } ?: return
-    val deletePlaybackFile = SecureJvmAttachmentStore.isSecureUri(localUri)
-    var mediaPlayer: MediaPlayer? = null
-    SwingPanel(
-        modifier = modifier,
-        factory = {
-            JPanel(BorderLayout()).apply {
-                val jfxPanel = JFXPanel()
-                add(jfxPanel, BorderLayout.CENTER)
-                javafx.application.Platform.runLater {
-                    val player = MediaPlayer(Media(playbackFile.toURI().toString())).apply {
-                        isAutoPlay = true
-                    }
-                    mediaPlayer = player
-                    val mediaView = MediaView(player).apply {
-                        isPreserveRatio = true
-                        fitWidth = 1280.0
-                        fitHeight = 720.0
-                    }
-                    val root = StackPane(mediaView)
-                    jfxPanel.scene = Scene(root, 1280.0, 720.0)
+) = key(localUri, fileName, mimeType) {
+    val panelReady = remember { CompletableDeferred<JFXPanel?>() }
+    var failed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(panelReady) {
+        val panel = panelReady.await()
+        if (panel == null) {
+            failed = true
+            return@LaunchedEffect
+        }
+
+        val playbackFailed = CompletableDeferred<Unit>()
+        var temporaryFile: File? = null
+        var player: MediaPlayer? = null
+        try {
+            val file = withContext(Dispatchers.IO) {
+                val preparedFile = runCatching { localUri.toJvmVideoPlaybackFile(fileName, mimeType) }.getOrNull()
+                if (SecureJvmAttachmentStore.isSecureUri(localUri)) temporaryFile = preparedFile
+                preparedFile
+            }
+            if (file != null) {
+                FxPlatform.runLater {
+                    if (!playbackFailed.isActive) return@runLater
+                    val reportFailure = Runnable { playbackFailed.complete(Unit) }
+                    player = runCatching { panel.playVideo(file, reportFailure) }
+                        .onFailure { reportFailure.run() }
+                        .getOrNull()
+                }
+                playbackFailed.await()
+            }
+            failed = true
+        } finally {
+            playbackFailed.cancel()
+            FxPlatform.runLater {
+                try {
+                    player?.dispose()
+                    panel.scene = null
+                } finally {
+                    temporaryFile?.delete()
                 }
             }
-        },
-    )
-    DisposableEffect(localUri) {
-        onDispose {
-            javafx.application.Platform.runLater {
-                mediaPlayer?.stop()
-                mediaPlayer?.dispose()
-            }
-            if (deletePlaybackFile) {
-                runCatching { playbackFile.delete() }
-            }
         }
+    }
+
+    if (failed) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Text(
+                text = chatLocalized("Could not play this video", "Не удалось воспроизвести видео"),
+                modifier = Modifier.padding(24.dp),
+                color = Color.White,
+                textAlign = TextAlign.Center,
+            )
+        }
+    } else {
+        SwingPanel(
+            modifier = modifier,
+            background = Color.Black,
+            factory = {
+                val panel = runCatching {
+                    if (System.getProperty("prism.order") == null) System.setProperty("prism.order", "sw")
+                    JFXPanel().apply {
+                        FxPlatform.setImplicitExit(false)
+                        isFocusable = false
+                        isRequestFocusEnabled = false
+                    }
+                }.getOrNull()
+                panelReady.complete(panel)
+                panel ?: JPanel().apply { background = java.awt.Color.BLACK }
+            },
+        )
+    }
+}
+
+private fun JFXPanel.playVideo(file: File, reportFailure: Runnable): MediaPlayer {
+    val media = Media(file.toURI().toASCIIString())
+    val player = MediaPlayer(media)
+    try {
+        val root = StackPane()
+        val mediaView = MediaView(player).apply {
+            isPreserveRatio = true
+            fitWidthProperty().bind(root.widthProperty())
+            fitHeightProperty().bind(root.heightProperty())
+            setOnError { reportFailure.run() }
+        }
+        root.children.add(mediaView)
+        scene = Scene(root, FxColor.BLACK)
+
+        media.onError = reportFailure
+        player.onError = reportFailure
+        player.onHalted = reportFailure
+        player.onReady = Runnable {
+            if (media.tracks.any { it is VideoTrack }) player.play() else reportFailure.run()
+        }
+        return player
+    } catch (error: RuntimeException) {
+        player.dispose()
+        throw error
     }
 }
 
@@ -371,9 +447,14 @@ private fun String.toJvmVideoPlaybackFile(
         val extension = fileName?.substringAfterLast('.', missingDelimiterValue = "")
             ?.takeIf { it.isNotBlank() }
             ?: mimeType.toVideoExtension()
-        Files.createTempFile("kalog-video-", ".$extension").toFile().apply {
-            writeBytes(bytes)
-            deleteOnExit()
+        val file = Files.createTempFile("kalog-video-", ".$extension").toFile()
+        try {
+            file.deleteOnExit()
+            file.writeBytes(bytes)
+            file
+        } catch (error: Exception) {
+            file.delete()
+            throw error
         }
     } else {
         runCatching { File(URI(this)).takeIf(File::isFile) }.getOrNull()

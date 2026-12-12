@@ -126,6 +126,9 @@ compose.desktop {
             description = desktopPackageDisplayName
 
             modules("java.sql")
+            if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+                modules("jdk.crypto.mscapi", "jdk.crypto.ec")
+            }
 
             windows {
                 iconFile.set(project.file("src/jvmMain/resources/icons/mayday-chat.ico"))
@@ -142,6 +145,13 @@ compose.desktop {
                 bundleID = "org.debs.kalog"
                 appCategory = "public.app-category.social-networking"
                 minimumSystemVersion = "11.0"
+                infoPlist {
+                    extraKeysRawXml = """
+                        <key>NSCameraUsageDescription</key><string>Mayday uses the camera when you enable video in a voice room.</string>
+                        <key>NSMicrophoneUsageDescription</key><string>Mayday uses the microphone when you unmute in a voice room.</string>
+                        <key>NSScreenCaptureUsageDescription</key><string>Mayday shares the display you select with this voice room.</string>
+                    """.trimIndent()
+                }
             }
 
             linux {

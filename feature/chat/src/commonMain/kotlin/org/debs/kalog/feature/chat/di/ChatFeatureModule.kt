@@ -3,6 +3,7 @@ package org.debs.kalog.feature.chat.di
 import org.debs.kalog.feature.chat.data.account.AccountBackupManager
 import org.debs.kalog.feature.chat.data.account.AccountBackupFileManager
 import org.debs.kalog.feature.chat.data.account.createAccountBackupFileManager
+import org.debs.kalog.feature.chat.data.profile.*
 import org.debs.kalog.feature.chat.data.crypto.ChatKeyStore
 import org.debs.kalog.feature.chat.data.crypto.ChatMessageCipher
 import org.debs.kalog.feature.chat.data.crypto.ChatTransportKeyProvider
@@ -16,6 +17,7 @@ import org.debs.kalog.feature.chat.data.preferences.SettingsChatPreferencesDataS
 import org.debs.kalog.feature.chat.data.remote.ChatRemoteDataSource
 import org.debs.kalog.feature.chat.data.remote.KtorChatRemoteDataSource
 import org.debs.kalog.feature.chat.data.remote.api.ChatApiService
+import org.debs.kalog.feature.chat.data.media.MediaRoomCatalog
 import org.debs.kalog.feature.chat.data.repository.OfflineFirstChatRepository
 import org.debs.kalog.feature.chat.domain.repository.ChatRepository
 import org.debs.kalog.feature.chat.domain.usecase.AcceptChatInvitationUseCase
@@ -58,7 +60,7 @@ import org.koin.dsl.module
 val chatFeatureModule = module {
     single<ChatPreferencesDataSource> { SettingsChatPreferencesDataSource(get(), get()) }
     single<AccountBackupFileManager> { createAccountBackupFileManager() }
-    single { AccountBackupManager(get(), get(), get(), get(), get(), get(), get()) }
+    single { AccountBackupManager(get(), get(), get(), get(), get(), get(), get(), get(), get<ProfileStore>()::exportOwn) }
     single<DesktopAutostartManager> { createDesktopAutostartManager() }
     single<ChatKeyStore> { SettingsChatKeyStore(get(), get(), get()) }
     single<TransportKeyProvider> { ChatTransportKeyProvider(get()) }
@@ -66,8 +68,15 @@ val chatFeatureModule = module {
     single<ChatLocalDataSource> { SqlDelightChatLocalDataSource(get(), get(), get(), get()) }
     single<ChatAttachmentFileCache> { createChatAttachmentFileCache() }
     single { ChatApiService(get(), get(), get()) }
+    factory { MediaRoomCatalog(get(), get(), get(), get(), get()) }
     single<ChatRemoteDataSource> { KtorChatRemoteDataSource(get()) }
-    single<ChatRepository> { OfflineFirstChatRepository(get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { ProfileStore(get(), get(), get(), get(), get()) }
+    single { ProfileProtocol(get(), get()) }
+    single { AvatarFiles(get(), get(), get()) }
+    single { ProfileInbox(get(), get()) }
+    single { ProfileExchange(get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { AvatarManager(get(), get(), get(), get(), get()) }
+    single<ChatRepository> { OfflineFirstChatRepository(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     factory { AcceptChatInvitationUseCase(get()) }
     factory { BroadcastNicknameUseCase(get()) }
     factory { ClearCachedChatAttachmentsUseCase(get()) }
@@ -98,6 +107,6 @@ val chatFeatureModule = module {
     factory { AccountOnboardingViewModel(get(), get(), get(), get(), get(), get()) }
     factory { ChatListViewModel(get(), get(), get(), get(), get()) }
     factory { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
-    factory { (chatId: String) -> ChatDetailsViewModel(chatId, get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    factory { (chatId: String) -> ChatDetailsViewModel(chatId, get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     factory { (chatId: String) -> ChatInfoViewModel(chatId, get(), get(), get(), get()) }
 }

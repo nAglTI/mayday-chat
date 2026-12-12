@@ -10,6 +10,8 @@ import org.debs.kalog.core.network.security.TransportKeyProvider
 interface SecureApiClient {
     val httpClient: HttpClient
 
+    suspend fun currentAccountId(): String? = null
+
     suspend fun prepareRequestBody(body: String): SecurePayload
 
     suspend fun prepareEncryptedRequest(body: String): SecureRequestEnvelope
@@ -22,6 +24,8 @@ class KtorSecureApiClient(
     private val networkSecurityProvider: NetworkSecurityProvider,
     private val transportKeyProvider: TransportKeyProvider,
 ) : SecureApiClient {
+    override suspend fun currentAccountId(): String? = transportKeyProvider.currentUserId()
+
     override suspend fun prepareRequestBody(body: String): SecurePayload {
         return networkSecurityProvider.protectRequest(body)
     }

@@ -3,10 +3,14 @@ package org.debs.kalog.feature.chat.data.repository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
@@ -31,7 +35,11 @@ import org.debs.kalog.feature.chat.data.local.LocalChatThread
 import org.debs.kalog.feature.chat.data.local.isLocalEchoMessageId
 import org.debs.kalog.feature.chat.data.preferences.ChatPreferencesDataSource
 import org.debs.kalog.feature.chat.data.remote.ChatRemoteDataSource
-import org.debs.kalog.feature.chat.data.remote.NicknameProvidedServiceData
+import org.debs.kalog.feature.chat.data.remote.api.ChatHttpFailure
+import org.debs.kalog.feature.chat.data.profile.ProfileExchange
+import org.debs.kalog.feature.chat.data.profile.ProfileStore
+import org.debs.kalog.feature.chat.data.profile.ProfileView
+import org.debs.kalog.feature.chat.data.profile.AvatarFiles
 import org.debs.kalog.feature.chat.data.remote.RemoteCreateSelfChatResult
 import org.debs.kalog.feature.chat.data.remote.RemoteChatInfo
 import org.debs.kalog.feature.chat.data.remote.RemoteChatSummary
@@ -50,6 +58,7 @@ import org.debs.kalog.feature.chat.domain.model.ChatSyncOutcome
 import org.debs.kalog.feature.chat.domain.model.ChatType
 import org.debs.kalog.feature.chat.domain.model.DeliveryStatus
 import org.debs.kalog.feature.chat.domain.model.PreparedChatAttachment
+import org.debs.kalog.feature.chat.domain.repository.ChatInvitationKeyPending
 import org.debs.kalog.feature.chat.domain.repository.ChatRepository
 import org.debs.kalog.feature.chat.localization.chatLocalized
 import kotlin.random.Random
@@ -87,14 +96,23 @@ internal class OfflineFirstChatRepository(
     private val chatPreferencesDataSource: ChatPreferencesDataSource,
     private val json: Json,
     private val attachmentFileCache: ChatAttachmentFileCache = NoOpChatAttachmentFileCache,
+    private val profileStore: ProfileStore? = null,
+    private val profileExchange: ProfileExchange? = null,
+    private val avatarFiles: AvatarFiles? = null,
+    private val avatarManager: org.debs.kalog.feature.chat.data.profile.AvatarManager? = null,
 ) : ChatRepository {
     private val sessionMutex = Mutex()
+    private val messagePollMutex = Mutex()
+    private val chatStateMutex = Mutex()
+    private val activePresenceId = MutableStateFlow<String?>(null)
+    private val completedMessagePolls = MutableStateFlow(0L)
+    private val syncRetrying = MutableStateFlow(false)
     private val paginationStates = MutableStateFlow<Map<String, MessagePaginationState>>(emptyMap())
     private var sessionStarted = false
     internal var lastPollTimestamp: String? = null
     private val syncLoopJob = MutableStateFlow<Job?>(null)
     private val syncEnabled = MutableStateFlow(true)
-    private val nicknameVersion = MutableStateFlow(0)
+    private val profileView = profileStore?.view ?: MutableStateFlow(ProfileView())
     private val attachmentDownloadCoordinator = ChatAttachmentDownloadCoordinator(
         remoteDataSource = remoteDataSource,
         encryptionService = encryptionService,
@@ -108,9 +126,16 @@ internal class OfflineFirstChatRepository(
             if (sessionStarted) return
 
             try {
+                if (chatKeyStore.requiresFreshIdentity()) {
+                    remoteDataSource.clearSession()
+                    localDataSource.clearAll()
+                    attachmentDownloadCoordinator.clearAll()
+                    chatKeyStore.resetIdentityKeys(encryptionService::deletePrivateKey)
+                }
                 localDataSource.loadPersisted()
                 restoreLastPollTimestamp()
                 bootstrapSession()
+                avatarManager?.resumePending()
                 sessionStarted = true
             } catch (error: CancellationException) {
                 throw error
@@ -120,7 +145,12 @@ internal class OfflineFirstChatRepository(
         }
     }
 
+    override fun observeSyncRetrying() = syncRetrying.asStateFlow()
+
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
     override suspend fun runSyncLoop() {
+        val presenceId = kotlin.uuid.Uuid.random().toString()
+        var registered = false
         syncEnabled.value = true
         val loopJob = currentCoroutineContext()[Job]
         syncLoopJob.value = loopJob
@@ -131,21 +161,34 @@ internal class OfflineFirstChatRepository(
                 try {
                     startSession()
                     ensureUserSession()
-                    applyPolledMessages(
-                        remoteDataSource.pollMessages(
-                            since = lastPollTimestamp ?: MIN_POLL_TIMESTAMP,
-                        ),
-                    )
+                    if (!registered) {
+                        activePresenceId.value = presenceId
+                        registered = true
+                    }
+                    pollNewMessages()
                     throttleSuccessfulPollIteration(pollStartedAt)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Throwable) {
+                    syncRetrying.value = true
                     delay(CHAT_SYNC_RETRY_DELAY_MS)
                 }
             }
         } finally {
-            if (syncLoopJob.value === loopJob) {
-                syncLoopJob.value = null
+            activePresenceId.compareAndSet(presenceId, null)
+            if (syncLoopJob.compareAndSet(loopJob, null)) {
+                syncRetrying.value = false
+            }
+            if (registered) withContext(NonCancellable) {
+                withTimeoutOrNull(1_500) {
+                    try {
+                        remoteDataSource.leavePresence(presenceId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Unit
+                    }
+                }
             }
         }
     }
@@ -162,6 +205,10 @@ internal class OfflineFirstChatRepository(
         if (activeSyncJob != null && activeSyncJob !== currentJob) {
             activeSyncJob.cancelAndJoin()
         }
+        avatarManager?.reset()
+        profileExchange?.reset()
+        avatarFiles?.reset()
+        remoteDataSource.clearSession()
         sessionStarted = false
         lastPollTimestamp = null
         paginationStates.value = emptyMap()
@@ -170,7 +217,6 @@ internal class OfflineFirstChatRepository(
         chatPreferencesDataSource.clearAll()
         chatKeyStore.clearAll()
         attachmentDownloadCoordinator.clearAll()
-        nicknameVersion.value = nicknameVersion.value + 1
     }
 
     override suspend fun clearCachedAttachments(): Int {
@@ -186,9 +232,11 @@ internal class OfflineFirstChatRepository(
         chatPreferencesDataSource.clearLastOpenedChatId()
     }
 
-    override fun observeChats() = combine(localDataSource.observeThreads(), nicknameVersion) { threads, _ ->
+    override fun observeChats() = combine(localDataSource.observeThreads(), profileView) { threads, _ ->
         threads.map { thread ->
             thread.toDomain(
+                profiles = profileStore,
+                directPeer = directPeer(thread),
                 chatMessageCipher = chatMessageCipher,
                 chatPreferencesDataSource = chatPreferencesDataSource,
                 loadAttachmentFiles = false,
@@ -199,13 +247,15 @@ internal class OfflineFirstChatRepository(
     override fun observeChat(chatId: String) = combine(
         localDataSource.observeThreads(),
         paginationStates,
-        nicknameVersion,
+        profileView,
         attachmentDownloadCoordinator.cachedAttachmentFiles,
         attachmentDownloadCoordinator.attachmentLoadStates,
     ) { threads, states, _, cachedFiles, loadStates ->
         val thread = threads.firstOrNull { it.id == chatId } ?: return@combine null
         val paginationState = states[chatId] ?: MessagePaginationState()
         val domainThread = thread.toDomain(
+            profiles = profileStore,
+            directPeer = directPeer(thread),
             hasMoreMessages = paginationState.hasMore,
             isLoadingMoreMessages = paginationState.isLoading,
             chatMessageCipher = chatMessageCipher,
@@ -228,6 +278,11 @@ internal class OfflineFirstChatRepository(
         )
     }
 
+    private suspend fun directPeer(thread: LocalChatThread): String? {
+        if (thread.typeRaw.toChatType() != ChatType.Personal) return null
+        return chatKeyStore.participantsFor(thread.id).firstOrNull { !it.isCurrentUser }?.userId
+    }
+
     override suspend fun openChat(chatId: String) {
         attachmentDownloadCoordinator.activateChat(chatId)
         startSession()
@@ -236,6 +291,7 @@ internal class OfflineFirstChatRepository(
         chatPreferencesDataSource.saveLastOpenedChatId(chatId)
         syncChat(chatId)
         initializePaginationFromLoadedMessages(chatId)
+        profileExchange?.enter(chatId)
     }
 
     override suspend fun refreshChatMessages(chatId: String): Boolean {
@@ -248,11 +304,7 @@ internal class OfflineFirstChatRepository(
             ?.mapTo(mutableSetOf(), LocalChatMessage::id)
             .orEmpty()
 
-        applyPolledMessages(
-            remoteDataSource.pollMessages(
-                since = lastPollTimestamp ?: MIN_POLL_TIMESTAMP,
-            ),
-        )
+        pollNewMessages()
 
         val afterMessageIds = localDataSource.observeThreads().value
             .firstOrNull { thread -> thread.id == chatId }
@@ -341,7 +393,6 @@ internal class OfflineFirstChatRepository(
             }
 
             val orderedMessages = normalizeMessagesOldestFirst(history)
-            handleHistoricalNicknameMessages(orderedMessages)
             val currentUserId = requireCurrentUserId()
             if (loadedMessageCount(chatId) == 0) {
                 localDataSource.replaceMessages(
@@ -617,6 +668,7 @@ internal class OfflineFirstChatRepository(
         chatKeyStore.saveChatKeyPair(chat.id, chatKeyPair.publicKey, chatKeyPair.privateKeyRef)
         syncChat(chat.id)
         localDataSource.updateInvitationStatus(chat.id, INVITATION_STATUS_ACCEPTED)
+        profileExchange?.invitationAccepted(chat.id, targetUserId)
         publishChatKeySyncSafely(chat.id)
         return chat.id
     }
@@ -675,8 +727,7 @@ internal class OfflineFirstChatRepository(
     override suspend fun getChatParticipants(chatId: String): List<ChatParticipant> {
         return chatKeyStore.participantsFor(chatId).map { participant ->
             val resolvedDisplayName = if (!participant.isCurrentUser) {
-                chatPreferencesDataSource.getUserNickname(participant.userId)
-                    ?: participant.displayName
+                profileStore?.displayNameOrNull(participant.userId) ?: participant.displayName
             } else {
                 participant.displayName
             }
@@ -692,13 +743,19 @@ internal class OfflineFirstChatRepository(
         startSession()
         ensureUserSession()
 
-        if (!ensureChatKeyRegistered(chatId)) return
-        localDataSource.updateInvitationStatus(chatId, INVITATION_STATUS_ACCEPTED)
-
-        val nickname = chatPreferencesDataSource.getNickname()
-        if (nickname.isNotBlank()) {
-            sendNicknameProvidedServiceMessage(chatId, nickname)
+        val keyReady = chatStateMutex.withLock {
+            syncChatParticipants(chatId)
+            val registered = ensureChatKeyRegistered(chatId)
+            if (registered) localDataSource.updateInvitationStatus(chatId, INVITATION_STATUS_ACCEPTED)
+            registered
         }
+
+        if (!keyReady) {
+            requestChatKeySyncSafely(chatId)
+            throw ChatInvitationKeyPending()
+        }
+
+        profileExchange?.invitationAccepted(chatId)
     }
 
     override suspend fun declineChatInvitation(chatId: String) {
@@ -711,44 +768,7 @@ internal class OfflineFirstChatRepository(
     }
 
     override suspend fun broadcastNicknameToAllChats() {
-        val nickname = chatPreferencesDataSource.getNickname()
-        if (nickname.isBlank()) return
-
-        startSession()
-        ensureUserSession()
-
-        val currentUserId = requireCurrentUserId()
-        rememberUserNickname(currentUserId, nickname)
-
-        val remoteChatIds = remoteDataSource.getChats().map { it.id }
-        val localThreads = localDataSource.observeThreads().value
-        val localChatIds = localThreads.map(LocalChatThread::id)
-        val allChatIds = (localChatIds + remoteChatIds)
-            .distinct()
-            .filter { chatId -> chatId in remoteChatIds || remoteChatIds.isEmpty() }
-        val pendingChatIds = localThreads
-            .filter { thread -> thread.invitationStatus == INVITATION_STATUS_PENDING }
-            .mapTo(mutableSetOf(), LocalChatThread::id)
-
-        var sentCount = 0
-        var lastError: Throwable? = null
-
-        for (chatId in allChatIds.asReversed()) {
-            if (chatId in pendingChatIds) continue
-            try {
-                if (sendNicknameProvidedServiceMessage(chatId, nickname)) {
-                    sentCount++
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                lastError = error
-            }
-        }
-
-        if (lastError != null) {
-            throw lastError
-        }
+        profileExchange?.nicknameChanged()
     }
 
     override suspend fun findDirectChatWith(userId: String): String? {
@@ -796,7 +816,6 @@ internal class OfflineFirstChatRepository(
         }
 
         if (currentUserParticipant != null && currentUserParticipant.publicKey.isNotBlank() && storedKeyPair == null) {
-            requestChatKeySyncSafely(chatId)
             return false
         }
 
@@ -812,7 +831,9 @@ internal class OfflineFirstChatRepository(
     }
 
     private suspend fun prepareChatParticipantsForSending(chatId: String) {
-        check(ensureChatKeyRegistered(chatId)) {
+        val registered = chatStateMutex.withLock { ensureChatKeyRegistered(chatId) }
+        if (!registered) requestChatKeySyncSafely(chatId)
+        check(registered) {
             chatLocalized(
                 en = "Chat key sync is pending.",
                 ru = "РЎРёРЅС…СЂРѕРЅРёР·Р°С†РёСЏ РєР»СЋС‡Р° С‡Р°С‚Р° РµС‰Рµ РЅРµ Р·Р°РІРµСЂС€РµРЅР°.",
@@ -956,6 +977,7 @@ internal class OfflineFirstChatRepository(
 
         localDataSource.removeChatsExcept(listedChatIds)
         (existingChatIds - listedChatIds).forEach { removedChatId ->
+            profileExchange?.forget(removedChatId)
             chatKeyStore.clearChatState(removedChatId)
         }
         localDataSource.upsertThreads(threads)
@@ -975,11 +997,7 @@ internal class OfflineFirstChatRepository(
             ensureUserSession()
             val openedChatId = chatPreferencesDataSource.currentOpenedChatId()
             val before = notificationSnapshot()
-            applyPolledMessages(
-                remoteDataSource.pollMessages(
-                    since = lastPollTimestamp ?: MIN_POLL_TIMESTAMP,
-                ),
-            )
+            pollNewMessages()
             val after = notificationSnapshot()
             ChatSyncOutcome.Success(
                 newMessages = after.newMessageNotificationsSince(
@@ -1007,44 +1025,33 @@ internal class OfflineFirstChatRepository(
         skipKeyRegistration: Boolean = false,
     ) {
         val currentUserId = requireCurrentUserId()
-        val chatInfo = remoteDataSource.getChatInfo(chatId)
-        saveChatParticipants(chatId, chatInfo.users, currentUserId)
-        if (chatInfo.type.isSelfChatType()) {
-            rememberSelfChat(chatInfo.id)
-        }
-        localDataSource.upsertThreads(
-            listOf(
-                buildLocalThread(
-                    chatInfo = chatInfo,
-                    currentUserId = currentUserId,
-                    seedMessages = seedMessages,
-                ),
-            ),
-        )
-        handleServiceMessages(seedMessages)
-        if (!skipKeyRegistration) {
-            if (chatInfo.type.isSelfChatType()) {
-                localDataSource.updateInvitationStatus(chatId, INVITATION_STATUS_ACCEPTED)
+        val missingRegisteredKey = chatStateMutex.withLock {
+            val chatInfo = remoteDataSource.getChatInfo(chatId)
+            saveChatParticipants(chatId, chatInfo.users, currentUserId)
+            val selfChat = chatInfo.type.isSelfChatType()
+            if (selfChat) rememberSelfChat(chatInfo.id)
+
+            val registeredKey = chatInfo.users.firstOrNull { it.userId == currentUserId }
+                ?.publicKey?.takeIf(String::isNotBlank)
+            val localKey = if (!selfChat && !skipKeyRegistration && registeredKey != null) {
+                chatKeyStore.chatPrivateKeyRef(chatId)
             } else {
-                val thread = localDataSource.observeThreads().value.firstOrNull { it.id == chatId }
-                val currentUserHasNoKey = chatInfo.users
-                    .firstOrNull { it.userId == currentUserId }
-                    ?.publicKey.isNullOrBlank()
-                val isPending = thread?.invitationStatus == INVITATION_STATUS_PENDING ||
-                    currentUserHasNoKey
-                if (isPending) {
-                    localDataSource.updateInvitationStatus(chatId, INVITATION_STATUS_PENDING)
-                } else {
-                    val keyReady = ensureChatKeyRegistered(chatId)
-                    localDataSource.updateInvitationStatus(
-                        chatId = chatId,
-                        status = if (keyReady) INVITATION_STATUS_ACCEPTED else INVITATION_STATUS_PENDING,
-                    )
-                }
+                null
             }
+            val status = when {
+                selfChat -> INVITATION_STATUS_ACCEPTED
+                skipKeyRegistration -> INVITATION_STATUS_NONE
+                localKey != null && chatKeyStore.chatPublicKey(chatId) == registeredKey -> INVITATION_STATUS_ACCEPTED
+                else -> INVITATION_STATUS_PENDING
+            }
+            val thread = buildLocalThread(chatInfo, currentUserId, seedMessages)
+            localDataSource.upsertThreads(listOf(thread.copy(invitationStatus = status)))
+            !selfChat && !skipKeyRegistration && registeredKey != null && localKey == null
         }
+        if (missingRegisteredKey) requestChatKeySyncSafely(chatId)
+        handleServiceMessages(seedMessages)
         if (lastPollTimestamp == null) {
-            updateLastPollTimestamp(seedMessages.mapNotNull { message -> message.createdAt.takeIf(String::isNotBlank) })
+            updateLastPollTimestamp(seedMessages.mapNotNull { it.createdAt.takeIf(String::isNotBlank) })
         }
     }
 
@@ -1052,36 +1059,29 @@ internal class OfflineFirstChatRepository(
         chatIds: Set<String>,
         messagesByChatId: Map<String, List<RemoteMessage>>,
     ): Set<String> {
-        val syncedChatIds = mutableSetOf<String>()
+        val inaccessibleChats = mutableSetOf<String>()
         for (chatId in chatIds) {
             try {
-                syncChat(chatId, skipKeyRegistration = true)
-                val syncedThread = localDataSource.observeThreads().value.firstOrNull { thread -> thread.id == chatId }
-                if (syncedThread?.typeRaw?.toChatType() == ChatType.Self) {
-                    localDataSource.updateInvitationStatus(chatId, INVITATION_STATUS_ACCEPTED)
-                    syncedChatIds += chatId
-                    continue
+                syncChat(chatId)
+                val thread = localDataSource.observeThreads().value.firstOrNull { it.id == chatId }
+                if (thread?.invitationStatus != INVITATION_STATUS_PENDING ||
+                    messagesByChatId[chatId].orEmpty().none { !it.isServiceMessage() }
+                ) continue
+
+                chatStateMutex.withLock {
+                    if (ensureChatKeyRegistered(chatId)) {
+                        localDataSource.updateInvitationStatus(chatId, INVITATION_STATUS_ACCEPTED)
+                    }
                 }
-                val shouldRegisterKey = messagesByChatId[chatId]
-                    .orEmpty()
-                    .any { message -> !message.isServiceMessage() }
-                if (shouldRegisterKey) {
-                    val keyReady = ensureChatKeyRegistered(chatId)
-                    localDataSource.updateInvitationStatus(
-                        chatId = chatId,
-                        status = if (keyReady) INVITATION_STATUS_ACCEPTED else INVITATION_STATUS_PENDING,
-                    )
-                } else {
-                    localDataSource.updateInvitationStatus(chatId, INVITATION_STATUS_PENDING)
-                }
-                syncedChatIds += chatId
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Throwable) {
-                // Chat sync may fail transiently; polling will retry on the next iteration.
+            } catch (error: ChatHttpFailure) {
+                if (error.code == 403 || error.code == 404) inaccessibleChats += chatId
+            } catch (_: Exception) {
+                continue
             }
         }
-        return syncedChatIds
+        return inaccessibleChats
     }
 
     private suspend fun buildLocalThread(
@@ -1174,7 +1174,7 @@ internal class OfflineFirstChatRepository(
             chatId = chatId,
             participants = users.map { user ->
                 val savedNickname = if (user.userId != currentUserId) {
-                    chatPreferencesDataSource.getUserNickname(user.userId)
+                    profileStore?.view?.value?.contacts?.get(user.userId)?.name
                 } else {
                     null
                 }
@@ -1221,6 +1221,7 @@ internal class OfflineFirstChatRepository(
     }
 
     private suspend fun removeLocalChat(chatId: String) {
+        profileExchange?.forget(chatId)
         deletePrivateKeyRef(chatKeyStore.chatPrivateKeyRef(chatId))
         val remainingChatIds = localDataSource.observeThreads().value
             .map(LocalChatThread::id)
@@ -1269,6 +1270,20 @@ internal class OfflineFirstChatRepository(
         return runCatching { deserialize(value) }.getOrNull()
     }
 
+    private suspend fun pollNewMessages() {
+        val completedBefore = completedMessagePolls.value
+        messagePollMutex.withLock {
+            if (completedMessagePolls.value != completedBefore) return
+
+            val result = remoteDataSource.pollMessages(lastPollTimestamp ?: MIN_POLL_TIMESTAMP, activePresenceId.value)
+            applyPolledMessages(result)
+            profileExchange?.flush()
+
+            completedMessagePolls.value = completedBefore + 1
+            syncRetrying.value = false
+        }
+    }
+
     private suspend fun applyPolledMessages(result: RemotePolledMessages) {
         if (result.messages.isEmpty()) {
             updateLastPollTimestamp(result.timestamp)
@@ -1278,7 +1293,7 @@ internal class OfflineFirstChatRepository(
         val messagesByChatId = result.messages.groupBy(RemoteMessage::chatId)
         val affectedChatIds = messagesByChatId.keys
         val knownChatIds = localDataSource.observeThreads().value.map(LocalChatThread::id).toSet()
-        syncUnknownChats(
+        val inaccessibleChats = syncUnknownChats(
             chatIds = affectedChatIds - knownChatIds,
             messagesByChatId = messagesByChatId,
         )
@@ -1287,8 +1302,6 @@ internal class OfflineFirstChatRepository(
         val openedChatId = chatPreferencesDataSource.currentOpenedChatId()
         val refreshedChatIds = localDataSource.observeThreads().value.map(LocalChatThread::id).toSet()
         val applicableMessages = result.messages.filter { message -> message.chatId in refreshedChatIds }
-        handleServiceMessages(applicableMessages)
-
         val chatIdsNeedingParticipantRefresh = mutableSetOf<String>()
         applicableMessages
             .groupBy(RemoteMessage::chatId)
@@ -1326,8 +1339,9 @@ internal class OfflineFirstChatRepository(
                     localDataSource.incrementUnreadCount(chatId, unreadIncrement)
                 }
             }
+        handleServiceMessages(applicableMessages)
         refreshParticipantsSafely(chatIdsNeedingParticipantRefresh)
-        if (affectedChatIds.any { chatId -> chatId !in refreshedChatIds }) {
+        if (affectedChatIds.any { chatId -> chatId !in refreshedChatIds && chatId !in inaccessibleChats }) {
             return
         }
         updateLastPollTimestamp(
@@ -1342,31 +1356,22 @@ internal class OfflineFirstChatRepository(
             message.isServiceMessage()
         }
         for (message in serviceMessages) {
-            when (message.chunks.firstOrNull()?.trim().orEmpty()) {
-                SERVICE_EVENT_USER_ADDED -> {
-                    handleUserAdded(
-                        chatId = message.chatId,
-                        addedUserId = decodeServiceMessageData(message)?.userID,
-                    )
-                }
-                SERVICE_EVENT_PUBLIC_KEY_PROVIDED -> {
-                    handlePublicKeyProvided(
+            try {
+                when (message.chunks.firstOrNull()?.trim().orEmpty()) {
+                    SERVICE_EVENT_USER_ADDED -> syncChat(message.chatId)
+                    SERVICE_EVENT_PUBLIC_KEY_PROVIDED -> handlePublicKeyProvided(
                         chatId = message.chatId,
                         userId = decodeServiceMessageData(message)?.userID,
                     )
+                    SERVICE_EVENT_ACCOUNT_KEY_SYNC -> handleAccountKeySync(message)
+                    SERVICE_EVENT_ACCOUNT_KEY_SYNC_REQUEST -> handleAccountKeySyncRequest(message)
                 }
-                SERVICE_EVENT_USER_NICKNAME_PROVIDED,
-                SERVICE_EVENT_NICKNAME_PROVIDED -> {
-                    handleUserNicknameProvided(message)
-                }
-                SERVICE_EVENT_ACCOUNT_KEY_SYNC -> {
-                    handleAccountKeySync(message)
-                }
-                SERVICE_EVENT_ACCOUNT_KEY_SYNC_REQUEST -> {
-                    handleAccountKeySyncRequest(message)
-                }
+            } catch (error: ChatHttpFailure) {
+                if (error.code != 403 && error.code != 404) throw error
             }
         }
+        val opaque = serviceMessages.filter { it.chunks.firstOrNull() == "opaque_v1" }
+        if (opaque.isNotEmpty()) profileExchange?.enqueue(opaque)
     }
 
     private suspend fun publishChatKeySyncSafely(chatId: String) {
@@ -1539,19 +1544,6 @@ internal class OfflineFirstChatRepository(
         }.getOrNull()
     }
 
-    private suspend fun handleUserAdded(chatId: String, addedUserId: String?) {
-        val currentUserId = chatKeyStore.currentUserId() ?: return
-        if (addedUserId == null || addedUserId == currentUserId) {
-            val existingThread = localDataSource.observeThreads().value.firstOrNull { it.id == chatId }
-            if (existingThread == null) {
-                syncChat(chatId, skipKeyRegistration = true)
-            }
-            localDataSource.updateInvitationStatus(chatId, INVITATION_STATUS_PENDING)
-        } else {
-            syncChat(chatId)
-        }
-    }
-
     private fun initializePaginationFromLoadedMessages(chatId: String) {
         val initialOffset = loadedMessageCount(chatId)
         updatePaginationState(chatId) { state ->
@@ -1589,134 +1581,9 @@ internal class OfflineFirstChatRepository(
         }
     }
 
-    private suspend fun handleUserNicknameProvided(message: RemoteMessage) {
-        val payloadChunks = message.chunks.drop(1)
-        if (payloadChunks.isEmpty()) return
-
-        val decryptedPayload = chatMessageCipher.decryptIncomingBody(
-            chatId = message.chatId,
-            chunks = payloadChunks,
-            isEncrypted = true,
-        ) ?: return
-        if (decryptedPayload.isBlank()) return
-
-        val data = runCatching {
-            json.decodeFromString<NicknameProvidedServiceData>(decryptedPayload)
-        }.getOrNull() ?: return
-
-        if (data.nickname.isNotBlank()) {
-            rememberUserNickname(data.userID, data.nickname)
-        }
-    }
-
-    private suspend fun handleHistoricalNicknameMessages(messages: List<RemoteMessage>) {
-        messages
-            .filter(RemoteMessage::isNicknameServiceMessage)
-            .forEach { message -> handleUserNicknameProvided(message) }
-    }
-
-    private suspend fun rememberUserNickname(userId: String, nickname: String) {
-        val normalizedNickname = nickname.trim()
-        if (userId.isBlank() || normalizedNickname.isBlank()) return
-
-        chatPreferencesDataSource.saveUserNickname(userId, normalizedNickname)
-        localDataSource.observeThreads().value.forEach { thread ->
-            updateParticipantDisplayName(thread.id, userId, normalizedNickname)
-            updatePersonalChatTitle(thread, userId, normalizedNickname)
-        }
-        nicknameVersion.value = nicknameVersion.value + 1
-    }
-
-    private suspend fun updateParticipantDisplayName(chatId: String, userId: String, nickname: String) {
-        val participants = chatKeyStore.participantsFor(chatId)
-        if (participants.none { participant -> participant.userId == userId && !participant.isCurrentUser }) return
-
-        val updated = participants.map { participant ->
-            if (participant.userId == userId && !participant.isCurrentUser) participant.copy(displayName = nickname)
-            else participant
-        }
-        chatKeyStore.saveParticipants(chatId, updated)
-    }
-
-    private suspend fun updatePersonalChatTitle(thread: LocalChatThread, userId: String, nickname: String) {
-        if (thread.typeRaw.toChatType() != ChatType.Personal) return
-
-        val participants = chatKeyStore.participantsFor(thread.id)
-        val isOtherParticipant = participants.any { participant ->
-            participant.userId == userId && !participant.isCurrentUser
-        }
-        if (!isOtherParticipant && thread.title != userId) return
-
-        localDataSource.updateChatTitle(thread.id, nickname)
-        chatPreferencesDataSource.saveChatTitle(thread.id, nickname)
-    }
-
-    private suspend fun sendNicknameProvidedServiceMessage(
-        chatId: String,
-        nickname: String,
-        recipientUserId: String? = null,
-    ): Boolean {
-        val currentUserId = requireCurrentUserId()
-        val data = NicknameProvidedServiceData(userID = currentUserId, nickname = nickname)
-        val dataJson = json.encodeToString(data)
-
-        prepareChatParticipantsForSending(chatId)
-        val participants = chatKeyStore.participantsFor(chatId).let { all ->
-            val recipients = all.filter { participant ->
-                !participant.isCurrentUser && participant.userId != currentUserId
-            }
-            if (recipientUserId != null) {
-                recipients.filter { participant -> participant.userId == recipientUserId }
-            } else {
-                recipients
-            }
-        }
-
-        val payloads = participants.map { participant ->
-            if (participant.publicKey.isBlank()) {
-                error(
-                    chatLocalized(
-                        en = "Public key is missing for nickname recipient ${participant.userId}.",
-                        ru = "Не найден публичный ключ получателя никнейма ${participant.userId}.",
-                    ),
-                )
-            }
-            val eventTypeChunk = SERVICE_EVENT_USER_NICKNAME_PROVIDED
-            val encryptedDataChunks = encryptionService.encryptToChunks(dataJson, participant.publicKey)
-            RemoteSendPayload(
-                recipientId = participant.userId,
-                chunks = listOf(eventTypeChunk) + encryptedDataChunks,
-            )
-        }
-        if (payloads.isEmpty()) return false
-
-        remoteDataSource.sendServiceMessage(chatId, payloads)
-        return true
-    }
-
     private suspend fun handlePublicKeyProvided(chatId: String, userId: String?) {
-        if (userId.isNullOrBlank()) {
-            syncChatParticipants(chatId)
-            return
-        }
-        val participants = chatKeyStore.participantsFor(chatId)
-        val participant = participants.firstOrNull { it.userId == userId }
-        val isNewKey = participant == null || participant.publicKey.isBlank()
-
         syncChatParticipants(chatId)
-
-        if (isNewKey) {
-            val nickname = chatPreferencesDataSource.getNickname()
-            if (nickname.isNotBlank()) {
-                try {
-                    sendNicknameProvidedServiceMessage(chatId, nickname, recipientUserId = userId)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Throwable) {
-                    // The next nickname update or key-provided event can retry this service message.
-                }
-            }
-        }
+        profileExchange?.memberKeysUpdated(chatId, userId)
     }
 
     private fun loadedMessageCount(chatId: String): Int {
@@ -1816,8 +1683,8 @@ internal class OfflineFirstChatRepository(
     private suspend fun updateLastPollTimestamp(candidates: Iterable<String>) {
         val latest = latestTimestamp(listOfNotNull(lastPollTimestamp) + candidates)
         if (latest != null && latest != lastPollTimestamp) {
-            lastPollTimestamp = latest
             chatPreferencesDataSource.saveLastPollTimestamp(latest)
+            lastPollTimestamp = latest
         }
     }
 
@@ -1898,8 +1765,6 @@ internal class OfflineFirstChatRepository(
         private const val MIN_POLL_TIMESTAMP = "1970-01-01T00:00:00Z"
         private const val SERVICE_EVENT_USER_ADDED = "user_added"
         private const val SERVICE_EVENT_PUBLIC_KEY_PROVIDED = "public_key_provided"
-        private const val SERVICE_EVENT_USER_NICKNAME_PROVIDED = "user_nickname_provided"
-        private const val SERVICE_EVENT_NICKNAME_PROVIDED = "nickname_provided"
         private const val SERVICE_EVENT_ACCOUNT_KEY_SYNC = "account_key_sync_v1"
         private const val SERVICE_EVENT_ACCOUNT_KEY_SYNC_REQUEST = "account_key_sync_request_v1"
         private const val INVITATION_STATUS_NONE = "none"

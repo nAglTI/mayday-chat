@@ -423,6 +423,7 @@ private fun LocalChatMessage.hasSameLocalEchoFingerprint(other: LocalChatMessage
 
 private fun Collection<LocalChatThread>.sortForDisplay(): List<LocalChatThread> {
     return sortedByDescending { thread ->
-        thread.messages.maxOfOrNull(LocalChatMessage::timestamp).orEmpty()
+        thread.messages.asSequence().filterNot(LocalChatMessage::isHiddenProfileEvent)
+            .maxOfOrNull(LocalChatMessage::timestamp).orEmpty()
     }
 }

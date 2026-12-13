@@ -106,19 +106,14 @@ class ChatApiService(
     }
 
     suspend fun pollMessages(request: PollMessagesRequestDto): PollMessagesResponseDto {
+        val timeoutMs = maxOf(MESSAGE_POLL_TIMEOUT_MS, (request.waitSeconds ?: 0) * 1_000L + 30_000L)
         return postJson(
             path = "/api/v1/message/poll",
             request = request,
             requestConfig = {
                 timeout {
-                    requestTimeoutMillis = maxOf(
-                        networkEnvironment.requestTimeoutMillis,
-                        MESSAGE_POLL_TIMEOUT_MS,
-                    )
-                    socketTimeoutMillis = maxOf(
-                        networkEnvironment.socketTimeoutMillis,
-                        MESSAGE_POLL_TIMEOUT_MS,
-                    )
+                    requestTimeoutMillis = maxOf(networkEnvironment.requestTimeoutMillis, timeoutMs)
+                    socketTimeoutMillis = maxOf(networkEnvironment.socketTimeoutMillis, timeoutMs)
                 }
             },
         )

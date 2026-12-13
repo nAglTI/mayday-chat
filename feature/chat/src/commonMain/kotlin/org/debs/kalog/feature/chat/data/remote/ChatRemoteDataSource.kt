@@ -27,6 +27,9 @@ interface ChatRemoteDataSource {
 
     suspend fun pollMessages(since: String, presenceId: String?): RemotePolledMessages = pollMessages(since)
 
+    suspend fun pollMessages(since: String, presenceId: String?, waitSeconds: Int?): RemotePolledMessages =
+        pollMessages(since, presenceId)
+
     suspend fun leavePresence(presenceId: String) {}
 
     suspend fun sendMessage(chatId: String, payloads: List<RemoteSendPayload>)
@@ -130,9 +133,14 @@ class KtorChatRemoteDataSource(
 
     override suspend fun leavePresence(presenceId: String) = chatApiService.leavePresence(presenceId)
 
-    override suspend fun pollMessages(since: String, presenceId: String?): RemotePolledMessages {
+    override suspend fun pollMessages(since: String, presenceId: String?): RemotePolledMessages =
+        pollMessages(since, presenceId, null)
+
+    override suspend fun pollMessages(since: String, presenceId: String?, waitSeconds: Int?): RemotePolledMessages {
         val response = chatApiService.pollMessages(
-            org.debs.kalog.feature.chat.data.remote.api.PollMessagesRequestDto(since = since, presenceId = presenceId),
+            org.debs.kalog.feature.chat.data.remote.api.PollMessagesRequestDto(
+                since = since, presenceId = presenceId, waitSeconds = waitSeconds,
+            ),
         )
         return RemotePolledMessages(
             timestamp = response.timestamp,

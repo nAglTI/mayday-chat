@@ -22,6 +22,7 @@ import org.debs.kalog.feature.chat.domain.model.ChatMessage
 import org.debs.kalog.feature.chat.domain.model.DeliveryStatus
 import org.debs.kalog.feature.chat.domain.model.PreparedChatAttachment
 import org.debs.kalog.feature.chat.domain.repository.ChatInvitationKeyPending
+import org.debs.kalog.feature.chat.domain.repository.ChatRecipientKeysPending
 import org.debs.kalog.feature.chat.domain.usecase.AcceptChatInvitationUseCase
 import org.debs.kalog.feature.chat.domain.usecase.DeclineChatInvitationUseCase
 import org.debs.kalog.feature.chat.domain.usecase.InviteUserToChatUseCase
@@ -168,6 +169,9 @@ class ChatDetailsViewModel(
                     }
                 } catch (error: CancellationException) {
                     throw error
+                } catch (_: ChatRecipientKeysPending) {
+                    markOptimisticMessageFailed(message.id)
+                    _effect.emit(ChatDetailsEffect.ShowMessage(uiText(Res.string.send_waiting_recipient_keys)))
                 } catch (_: Throwable) {
                     markOptimisticMessageFailed(message.id)
                     _effect.emit(ChatDetailsEffect.ShowError(sendMessageError()))

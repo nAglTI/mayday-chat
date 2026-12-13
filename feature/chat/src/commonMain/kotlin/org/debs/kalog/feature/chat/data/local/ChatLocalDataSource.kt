@@ -17,6 +17,16 @@ internal interface ChatLocalDataSource {
 
     suspend fun appendMessages(chatId: String, messages: List<LocalChatMessage>)
 
+    suspend fun storePolled(chatId: String, messages: List<LocalChatMessage>, reading: Boolean): List<String> {
+        val existing = observeThreads().value.first { it.id == chatId }.messages.mapTo(mutableSetOf(), LocalChatMessage::id)
+        val fresh = messages.filterNot { it.id in existing }
+        if (fresh.isEmpty()) return emptyList()
+        appendMessages(chatId, fresh)
+        val unread = fresh.unreadIds(reading)
+        if (unread.isNotEmpty()) incrementUnreadCount(chatId, unread.size)
+        return unread
+    }
+
     suspend fun hasMessages(chatId: String): Boolean
 
     suspend fun nextMessagePosition(chatId: String): Long
@@ -33,3 +43,6 @@ internal interface ChatLocalDataSource {
 
     suspend fun clearAll()
 }
+
+internal fun List<LocalChatMessage>.unreadIds(reading: Boolean): List<String> =
+    if (reading) emptyList() else mapNotNull { if (!it.isService && it.isMine == false) it.id else null }

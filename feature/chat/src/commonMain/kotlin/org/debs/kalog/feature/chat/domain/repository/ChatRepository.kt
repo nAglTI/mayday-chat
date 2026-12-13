@@ -10,10 +10,16 @@ import org.debs.kalog.feature.chat.domain.model.PreparedChatAttachment
 
 internal class ChatInvitationKeyPending : IllegalStateException()
 
+internal class ChatRecipientKeysPending : IllegalStateException()
+
 interface ChatRepository {
     suspend fun startSession()
 
     suspend fun runSyncLoop()
+
+    suspend fun runBackgroundSyncLoop() = runSyncLoop()
+
+    suspend fun markRead(chatId: String) = Unit
 
     fun observeSyncRetrying(): Flow<Boolean> = flowOf(false)
 

@@ -12,6 +12,7 @@ import org.debs.kalog.core.preferences.KeyValueStorage
 import org.debs.kalog.core.preferences.SecureKeyValueStorage
 import org.debs.kalog.feature.chat.data.crypto.ChatKeyStore
 import org.debs.kalog.feature.chat.data.media.*
+import org.debs.kalog.feature.chat.data.notifications.ChatAlerts
 import org.debs.kalog.feature.chat.data.remote.api.ChatApiService
 import org.debs.kalog.feature.chat.data.remote.api.MediaHttpException
 import org.debs.kalog.feature.chat.localization.ChatLanguage
@@ -24,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal class RoomSession(private val controller: NativeRoomCall, private val rtc: NativeRtc,
                            private val preferences: KeyValueStorage, private val ru: Boolean,
-                           private val volumes: ParticipantVolumes) {
+                           private val volumes: ParticipantVolumes, private val alerts: RoomAlerts) {
     val ui = MutableStateFlow(CallUi())
     val attendees = MutableStateFlow(emptyList<VoiceAttendee>())
     val videos = MutableStateFlow(emptyMap<String,RoomVideo>())
@@ -210,6 +211,7 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
             }
             frames.renew(next.num("generation"),installed,at,wall)
         } else frames.invalidate(next.num("generation"),next.num("revision"))
+        if (frames.active() && next.on("ready")) alerts.update(next)
         if (!frames.active()) screenChoices.value = null
         if (!frames.active() || !controller.canRequestDirect || pair() != consentChoice) consentChoice = null
         refreshMedia()
@@ -223,14 +225,24 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
     }
 
     private fun screenId(id: String, screen: String) = "$id/screen/$screen"
-    private fun cameraId(id: String) = "$id/camera"
-    private fun watchMap(): Map<String,String> = state.rows("members").mapNotNull { m ->
-        val id = m.str("session")
-        val screen = m.str("screen")
-        val key = screenId(id,screen)
-        if (id != state.str("session") && screen.isNotEmpty() && key in selected && (focusId == null || focusId == key))
-            id to screen else null
-    }.toMap()
+    private fun visibleScreen(member: JsonObject): String =
+        if (member.str("session") == state.str("session")) ownScreen?.takeIf { preview[2] }.orEmpty()
+        else member.str("screen")
+
+    private fun watchMap(): Map<String,String> {
+        val members = state.rows("members")
+        if (focusId != null && members.none {
+            val id = it.str("session")
+            focusId == id || focusId == screenId(id,visibleScreen(it))
+        }) focusId = null
+        return members.mapNotNull { m ->
+            val id = m.str("session")
+            val screen = m.str("screen")
+            val key = screenId(id,screen)
+            if (id != state.str("session") && screen.isNotEmpty() && key in selected && (focusId == null || focusId == key))
+                id to screen else null
+        }.toMap()
+    }
 
     private fun deviceIndex(slot: Int): Int {
         val id = deviceIds[slot] ?: return 0
@@ -350,30 +362,37 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
         val session = state.str("session")
         val people = state.rows("members")
         val active = state.on("ready") && frames.active()
+        if (!operation) alerts.local(rtc.capturing(1), rtc.capturing(2))
         fun voiceLevel(id: String) = if (id != session && active) lastVoice[id]?.level ?: 0f else 0f
         attendees.value = people.map { VoiceAttendee(it.str("user"),it.str("name"),voiceLevel(it.str("session")),it.str("screen").isNotEmpty()) }
-        val tiles = mutableListOf<CallTile>()
+        val participants = mutableListOf<CallTile>()
+        val screens = mutableListOf<CallTile>()
         val feeds = mutableMapOf<String,RoomVideo>()
         for (m in people) {
             val id = m.str("session")
+            val user = m.str("user")
             val name = m.str("name")
             val own = id == session
+            val level = voiceLevel(id)
             val camera = if (own) rtc.preview(1).takeIf { preview[1] } else transport.remoteVideo[MediaSource(id,1)].takeIf { active }
-            if (camera != null) {
-                val key = cameraId(id)
-                tiles += CallTile(key,name,"camera",own,true,focusId == key,voiceLevel(id),m.str("user"))
-                feeds[key] = camera
-            }
-            val screen = if (own) ownScreen.orEmpty() else m.str("screen")
-            if (screen.isEmpty() || (own && !preview[2])) continue
+            val kind = if (camera == null) "voice" else "camera"
+            participants += CallTile(id,name,kind,own,true,focusId == id,level,user)
+            if (camera != null) feeds[id] = camera
+
+            val screen = visibleScreen(m)
+            if (screen.isEmpty()) continue
             val key = screenId(id,screen)
             val watching = own || key in selected
-            tiles += CallTile(key,name,"screen",own,watching,focusId == key,voiceLevel(id),m.str("user"))
-            val video = if (own) rtc.preview(2) else transport.remoteVideo[MediaSource(id,2,screen)].takeIf { active && watching }
+            screens += CallTile(key,name,"screen",own,watching,focusId == key,level,user)
+            val video = when {
+                own -> rtc.preview(2)
+                active && watching -> transport.remoteVideo[MediaSource(id,2,screen)]
+                else -> null
+            }
             if (video != null) feeds[key] = video
         }
-        selected.retainAll(tiles.filter { !it.own && it.kind == "screen" }.map { it.id }.toSet())
-        if (tiles.none { it.focus }) focusId = null
+        selected.retainAll(screens.filterNot { it.own }.map { it.id }.toSet())
+        val tiles = screens + participants
         videos.value = feeds
         val states = transport.states()
         val trust = state.rows("trust").firstOrNull()?.let { ContactChoice(it.str("user"),it.str("name"),it.str("fingerprint"),state.num("revision")) }
@@ -383,7 +402,7 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
         else if (active && waitingForRelaySince == null) waitingForRelaySince = now
         val unavailable = active && waitingForRelaySince?.let { now - it >= 30_000_000_000L } == true
         val label = when {
-            trust != null -> tr("Verify participant","Подтвердите участника")
+            trust != null -> tr("Participant’s chat key changed","Ключ участника изменился")
             !active -> tr("Establishing call keys…","Согласование ключей разговора…")
             unavailable -> tr("Could not connect to the media server", "Не удалось подключиться к медиасерверу")
             transport.retryingRelay -> tr("Reconnecting media…","Восстанавливаем медиасвязь…")
@@ -484,6 +503,7 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
     }
 
     fun focus(id: String) = command("focus",buildJsonObject { put("id",id) })
+    fun toggleWatch(tile: CallTile) = command("watch",buildJsonObject { put("id",tile.id); put("watch",!tile.watch) })
     fun cancelPicker() { screenChoices.value = null }
 
     fun changeScreen() = action {
@@ -683,7 +703,11 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
                     }
                     if (rtc.capturing(slot)) restartCapture(slot, index)
                 }
-                "trust" -> { controller.request("trust",args); return@action }
+                "trust" -> {
+                    state = controller.request("trust",args)
+                    render()
+                    return@action
+                }
                 "cancelDirect" -> { consentChoice = null; return@action }
                 "direct" -> { if (frames.active() && controller.canRequestDirect) consentChoice = pair(); return@action }
                 "allowDirect" -> {
@@ -698,11 +722,10 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
                 "grid" -> focusId = null
                 "all" -> { focusId = null; selected.addAll(ui.value.tiles.filter { !it.own && it.kind == "screen" }.map { it.id }) }
                 "watch" -> if (tile != null && !tile.own && tile.kind == "screen") {
-                    if (!selected.add(id)) selected.remove(id)
+                    if (args.on("watch")) selected.add(id) else selected.remove(id)
                     focusId = null
                 }
-                "focus" -> if (tile != null) {
-                    if (!tile.own && tile.kind == "screen") selected.add(id)
+                "focus" -> if (tile != null && tile.watch) {
                     focusId = if (focusId == id) null else id
                 }
                 else -> return@action
@@ -721,6 +744,7 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
     }
     private fun end(message: String) {
         if (!closed.compareAndSet(false,true)) return
+        alerts.close()
         frames.close()
         rtc.microphone.requestStop()
         microphoneCheck?.complete(Unit)
@@ -754,7 +778,10 @@ internal fun NativeRoomPanel(chat: String, room: VoiceRoom, rtc: NativeRtc, onLe
     val preferences = koinInject<KeyValueStorage>()
     val russian = currentChatLanguage() == ChatLanguage.Russian
     val volumes = LocalVoiceNavigation.current.volumes
-    val session = remember(chat,room.id,rtc,volumes) { RoomSession(NativeRoomCall(chat,room.id,api,keys,cipher,vault),rtc,preferences,russian,volumes) }
+    val alerts = koinInject<ChatAlerts>()
+    val session = remember(chat,room.id,rtc,volumes,alerts) {
+        RoomSession(NativeRoomCall(chat,room.id,api,keys,cipher,vault),rtc,preferences,russian,volumes,RoomAlerts(chat,alerts))
+    }
     val roster by rememberUpdatedState(onRoster)
     val expand by rememberUpdatedState(onExpand)
     val retry by rememberUpdatedState(onReconnect)
@@ -778,6 +805,6 @@ internal fun NativeRoomPanel(chat: String, room: VoiceRoom, rtc: NativeRtc, onLe
     LaunchedEffect(session) { session.reconnect.await(); retry(true) }
     VoiceRoomContent { compact ->
         if (compact) RoomQuickControls(session, roomUi)
-        else RoomCallPanel(session, people, localLevel, onLeave) { retry(false) }
+        else RoomCallPanel(session, localLevel, onLeave) { retry(false) }
     }
 }

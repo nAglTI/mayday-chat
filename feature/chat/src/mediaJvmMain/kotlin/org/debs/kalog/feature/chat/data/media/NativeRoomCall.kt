@@ -40,7 +40,7 @@ internal class NativeRoomCall(
     private val cipher: EncryptionService,
     private val vault: SecureKeyValueStorage,
 ) {
-    private data class Contact(val rsa: String, val fingerprint: String, val label: String)
+    private data class Contact(val rsa: String, val fingerprint: String, val label: String, val savedFingerprint: String?)
     private data class Proof(val keyPackage: ByteArray, val epoch: Long)
     private data class Invitation(val epoch: Long, val body: String)
     private val lock = Mutex()
@@ -144,7 +144,6 @@ internal class NativeRoomCall(
                 "trust" -> {
                     val candidate = pendingTrust.getValue(args.uuid("user"))
                     check(candidate.fingerprint == args.string("fingerprint") && revision == args.number("revision"))
-                    vault.putString(pinKey(args.uuid("user")), candidate.fingerprint)
                     pendingTrust = pendingTrust - args.uuid("user")
                     drive()
                     view(args)
@@ -340,14 +339,22 @@ internal class NativeRoomCall(
             joinStep = RoomJoinStep.CHAT_KEYS
             val chatInfo = api.getChatInfo(chat)
             check(chatInfo.id == chat && chatInfo.users.single { it.userId == account }.publicKey == keys.chatPublicKey(chat))
-            val names = keys.participantsFor(chat).associateBy { it.userId }
+            val known = keys.participantsFor(chat).associateBy { it.userId }
             contacts = roster.associate { peer ->
                 val rsa = chatInfo.users.single { it.userId == peer.user }.publicKey
                 require(rsa.isNotBlank())
                 val fp = MessageDigest.getInstance("SHA-256").digest(Base64.decode(rsa)).toHexString()
-                peer.user to Contact(rsa, fp, names[peer.user]?.displayName.orEmpty())
+                val saved = if (peer.user == account) null else vault.getStringOrNull(pinKey(peer.user))
+                peer.user to Contact(rsa, fp, known[peer.user]?.displayName.orEmpty(), saved)
             }
-            pendingTrust = contacts.filter { (user, contact) -> user != account && vault.getStringOrNull(pinKey(user)) != contact.fingerprint }
+            pendingTrust = contacts.filter { (user, contact) ->
+                val cached = known[user]?.publicKey
+                when {
+                    user == account -> false
+                    contact.savedFingerprint != null -> contact.savedFingerprint != contact.fingerprint
+                    else -> !cached.isNullOrBlank() && cached != contact.rsa
+                }
+            }
             revision = rev
             members = roster
             invitations.keys.retainAll(roster.map { it.session }.toSet())
@@ -561,11 +568,23 @@ internal class NativeRoomCall(
         }
         if (accepted == revision && !readySent) {
             group.verifyRoster(members)
+            rememberVerifiedKeys()
             call("media/room/ready", buildJsonObject {
                 revisionBody().forEach { (k,v) -> put(k,v) }
                 put("epoch",group.epoch); put("transcript",Base64.encode(group.transcript()))
             })
             readySent = true
+        }
+    }
+
+    private suspend fun rememberVerifiedKeys() {
+        for ((user, contact) in contacts) {
+            if (user == account || contact.savedFingerprint == contact.fingerprint) continue
+            val key = pinKey(user)
+            val current = vault.getStringOrNull(key)
+            if (current == contact.fingerprint) continue
+            check(current == contact.savedFingerprint)
+            vault.putString(key, contact.fingerprint)
         }
     }
 

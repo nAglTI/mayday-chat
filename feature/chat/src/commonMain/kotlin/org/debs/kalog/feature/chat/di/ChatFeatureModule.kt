@@ -55,6 +55,7 @@ import org.debs.kalog.feature.chat.presentation.platform.createDesktopAutostartM
 import org.debs.kalog.feature.chat.presentation.session.ChatSessionViewModel
 import org.debs.kalog.feature.chat.presentation.settings.SettingsViewModel
 import org.debs.kalog.core.network.security.TransportKeyProvider
+import org.debs.kalog.feature.chat.data.notifications.ChatAlerts
 import org.koin.dsl.module
 
 val chatFeatureModule = module {
@@ -76,7 +77,8 @@ val chatFeatureModule = module {
     single { ProfileInbox(get(), get()) }
     single { ProfileExchange(get(), get(), get(), get(), get(), get(), get(), get()) }
     single { AvatarManager(get(), get(), get(), get(), get()) }
-    single<ChatRepository> { OfflineFirstChatRepository(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { ChatAlerts(get(), get()) }
+    single<ChatRepository> { OfflineFirstChatRepository(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     factory { AcceptChatInvitationUseCase(get()) }
     factory { BroadcastNicknameUseCase(get()) }
     factory { ClearCachedChatAttachmentsUseCase(get()) }
@@ -92,7 +94,7 @@ val chatFeatureModule = module {
     factory { InviteUserToChatUseCase(get()) }
     factory { LeaveGroupChatUseCase(get()) }
     factory { LoadMoreChatMessagesUseCase(get()) }
-    factory { RunChatSyncLoopUseCase(get()) }
+    factory { RunChatSyncLoopUseCase(get(), get()) }
     factory { StartChatSessionUseCase(get()) }
     factory { ObserveChatsUseCase(get()) }
     factory { ObserveChatDetailsUseCase(get()) }

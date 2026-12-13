@@ -8,17 +8,8 @@ class ChatMessageCipher(
     private val encryptionService: EncryptionService,
     private val keyStore: ChatKeyStore,
 ) {
-    suspend fun encryptOutgoing(chatId: String, message: String): List<EncryptedRecipientPayload> {
-        return keyStore.participantsFor(chatId).map { participant ->
-            if (participant.publicKey.isBlank()) {
-                throw ChatEncryptionException(
-                    chatLocalized(
-                        en = "Public key is missing for recipient ${participant.userId}.",
-                        ru = "Не найден публичный ключ получателя ${participant.userId}.",
-                    ),
-                )
-            }
-
+    suspend fun encryptOutgoing(recipients: List<ChatParticipantKey>, message: String): List<EncryptedRecipientPayload> {
+        return recipients.map { participant ->
             try {
                 EncryptedRecipientPayload(
                     recipientId = participant.userId,

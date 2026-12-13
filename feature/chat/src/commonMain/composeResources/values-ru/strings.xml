@@ -170,6 +170,7 @@
     <string name="could_not_finish_personal_chat">Аккаунт зарегистрирован. Не удалось завершить настройку личного чата. Нажмите «Продолжить создание аккаунта».</string>
     <string name="unknown_error">неизвестная ошибка</string>
     <string name="send_message_failed">Не удалось зашифровать или отправить сообщение. Ничего не отправлено.</string>
+    <string name="send_waiting_recipient_keys">Собеседник ещё не передал ключ этого чата.</string>
     <string name="prepare_attachment_failed">Не удалось подготовить или загрузить одно или несколько вложений.</string>
     <string name="download_attachment_failed">Не удалось начать скачивание вложения.</string>
     <string name="wait_attachments_upload">Дождитесь окончания загрузки вложений.</string>

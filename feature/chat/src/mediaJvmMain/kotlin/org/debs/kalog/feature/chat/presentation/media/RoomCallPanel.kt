@@ -6,9 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -41,7 +38,6 @@ private const val screenPreview = "media.preview.screen"
 @Composable
 internal fun RoomCallPanel(
     bridge: RoomSession,
-    people: List<VoiceAttendee>,
     localLevel: Float,
     onLeave: () -> Unit,
     onRetry: () -> Unit,
@@ -88,15 +84,16 @@ internal fun RoomCallPanel(
                         }
                     }
                 }
-                if (!compact && (ui.tiles.any { !it.own && it.kind == "screen" } || ui.tiles.any { it.focus })) {
-                    CallSources(ui, bridge, Modifier.padding(horizontal = margin))
-                }
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     if (!ui.available && !ui.ended) {
                         CircularProgressIndicator(Modifier.size(if (compact) 18.dp else 28.dp)
                             .semantics { contentDescription = joiningLabel }, strokeWidth = 2.dp)
-                    } else if (ui.tiles.any { it.watch }) RoomVideoGrid(ui.tiles, bridge, localLevel)
-                    else VoicePortraits(people, ui.self, compact, ui.ended)
+                    } else if (ui.tiles.isNotEmpty()) {
+                        RoomVideoGrid(ui, bridge, localLevel)
+                    } else {
+                        Icon(if (ui.ended) Icons.Default.HeadsetOff else Icons.Default.Headset, null,
+                            Modifier.size(if (compact) 22.dp else 36.dp), tint = colors.outline)
+                    }
                 }
             }
             Box(Modifier.fillMaxWidth().padding(horizontal = margin, vertical = if (compact) 2.dp else 9.dp),
@@ -146,15 +143,19 @@ internal fun RoomCallPanel(
         CaptureSourceDialog(picker, bridge::sourceThumbnail, bridge::selectScreen, bridge::refreshScreens, bridge::cancelPicker)
     }
     ui.trust?.let { contact ->
-        AlertDialog(onDismissRequest = {}, title = { Text(chatLocalized("Verify a participant", "Подтвердите участника")) },
+        var showFingerprint by remember(contact) { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = {}, title = { Text(chatLocalized("Participant’s chat key changed", "Ключ участника изменился")) },
             text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(contact.name, style = MaterialTheme.typography.titleLarge)
-                Text(chatLocalized("Compare this fingerprint with the participant using a trusted channel.",
-                    "Сверьте отпечаток ключа с участником по доверенному каналу связи."))
-                Fingerprint(contact.fingerprint)
+                Text(chatLocalized("If you didn’t expect this change, contact the participant before accepting the new key.",
+                    "Если вы не ожидали смены ключа, свяжитесь с участником перед тем, как принять новый ключ."))
+                if (showFingerprint) Fingerprint(contact.fingerprint)
+                else TextButton({ showFingerprint = true }) {
+                    Text(chatLocalized("Show new key fingerprint", "Показать отпечаток нового ключа"))
+                }
             } },
             confirmButton = { TextButton({ bridge.command("trust", Json.encodeToJsonElement(contact).jsonObject) }) {
-                Text(chatLocalized("Fingerprints match", "Отпечаток совпадает"))
+                Text(chatLocalized("Accept new key", "Принять новый ключ"))
             } },
             dismissButton = { TextButton(onLeave) { Text(chatLocalized("Leave room", "Выйти из комнаты")) } })
     }
@@ -171,57 +172,21 @@ internal fun RoomCallPanel(
 }
 
 @Composable
-private fun VoicePortraits(people: List<VoiceAttendee>, self: String, compact: Boolean, ended: Boolean) {
-    if (people.isEmpty()) {
-        Icon(if (ended) Icons.Default.HeadsetOff else Icons.Default.Headset, null,
-            Modifier.size(if (compact) 22.dp else 36.dp), tint = MaterialTheme.colorScheme.outline)
-        return
-    }
-    val tiles = if (compact) people.take(4) else people
-    if (tiles.size == 1 || compact) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            tiles.forEach { person -> Portrait(person, person.user == self, compact) }
-        }
-    } else {
-        LazyVerticalGrid(GridCells.Adaptive(124.dp), Modifier.fillMaxWidth().padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(tiles, key = { it.user }) { person ->
-                Surface(modifier = Modifier.animateItem(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
-                    Portrait(person, person.user == self, false, Modifier.fillMaxWidth().padding(12.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Portrait(person: VoiceAttendee, self: Boolean, compact: Boolean, modifier: Modifier = Modifier) {
-    val displayName = org.debs.kalog.feature.chat.presentation.components.profileName(person.user, person.name)
-    ParticipantVolumeMenu(person.user, displayName, enabled = !self) {
-        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            WorkspaceAvatar(person.user, displayName, if (compact) 32.dp else 72.dp, person.voiceLevel)
-            if (!compact) Text(displayName, Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-internal fun CallSources(ui: CallUi, bridge: RoomSession, modifier: Modifier = Modifier, onSelect: () -> Unit = {}) {
-    fun select(action: String, tile: CallTile? = null) {
-        bridge.command(action, buildJsonObject { tile?.let { put("id", it.id) } })
+internal fun CallSources(ui: CallUi, bridge: RoomSession, onSelect: () -> Unit) {
+    fun select(action: String) {
+        bridge.command(action)
         onSelect()
     }
     val remote = ui.tiles.filter { !it.own && it.kind == "screen" }
-    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (ui.tiles.any { it.focus }) AssistChip(onClick = { select("grid") },
             label = { Text(chatLocalized("Back to grid", "Вернуться к сетке")) }, leadingIcon = { Icon(Icons.Default.GridView, null, Modifier.size(16.dp)) })
         remote.forEach { tile ->
-            FilterChip(selected = tile.watch, onClick = { select("watch", tile) },
-                enabled = ui.ready, label = {
-                    Text((if (tile.watch) chatLocalized("Watching", "Просмотр") else chatLocalized("Watch screen", "Смотреть экран")) + " · " + tile.name)
+            val name = org.debs.kalog.feature.chat.presentation.components.profileName(tile.user, tile.name)
+            FilterChip(selected = tile.watch, onClick = { bridge.toggleWatch(tile); onSelect() },
+                enabled = ui.ready || tile.watch, label = {
+                    Text((if (tile.watch) chatLocalized("Watching", "Просмотр") else chatLocalized("Watch screen", "Смотреть экран")) + " · " + name)
                 }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ScreenShare, null, Modifier.size(16.dp)) })
         }
         if (remote.size > 1 && (remote.any { !it.watch } || ui.tiles.any { it.focus })) AssistChip(

@@ -52,7 +52,7 @@ internal class SqlDelightChatLocalDataSource(
                 thread = incoming.copy(invitationStatus = invitationStatus),
             )
         }
-        val preparedMessages = preparedThreads.associate { prepared ->
+        val preparedMessages = preparedThreads.filter { it.thread.messages.isNotEmpty() }.associate { prepared ->
             val existingMessages = currentThreads[prepared.thread.id]?.messages.orEmpty()
             val merged = mergeMessages(
                 existingMessages = existingMessages,
@@ -68,17 +68,28 @@ internal class SqlDelightChatLocalDataSource(
         }
 
         preparedThreads.forEach { prepared ->
-            database.chatQueries.insertThread(
-                local_id = prepared.localId,
-                remote_id_ciphertext = codec.encrypt(prepared.thread.id),
-                title_ciphertext = codec.encrypt(prepared.thread.title),
-                subtitle_ciphertext = codec.encrypt(prepared.thread.subtitle),
-                avatar_initials_ciphertext = codec.encrypt(prepared.thread.avatarInitials),
-                avatar_accent_ciphertext = codec.encrypt(prepared.thread.avatarAccent.name),
-                unread_count = prepared.thread.unreadCount.toLong(),
-                chat_type_ciphertext = codec.encrypt(prepared.thread.typeRaw),
-                invitation_status_ciphertext = codec.encrypt(prepared.thread.invitationStatus),
-            )
+            val thread = prepared.thread
+            val title = codec.encrypt(thread.title)
+            val subtitle = codec.encrypt(thread.subtitle)
+            val initials = codec.encrypt(thread.avatarInitials)
+            val accent = codec.encrypt(thread.avatarAccent.name)
+            val type = codec.encrypt(thread.typeRaw)
+            val status = codec.encrypt(thread.invitationStatus)
+            if (thread.id in currentThreads) {
+                database.chatQueries.updateThreadDetails(title, subtitle, initials, accent, type, status, prepared.localId)
+            } else {
+                database.chatQueries.insertThread(
+                    local_id = prepared.localId,
+                    remote_id_ciphertext = codec.encrypt(thread.id),
+                    title_ciphertext = title,
+                    subtitle_ciphertext = subtitle,
+                    avatar_initials_ciphertext = initials,
+                    avatar_accent_ciphertext = accent,
+                    unread_count = thread.unreadCount.toLong(),
+                    chat_type_ciphertext = type,
+                    invitation_status_ciphertext = status,
+                )
+            }
             if (prepared.thread.messages.isNotEmpty()) {
                 replaceMessagesByThreadLocalId(prepared.localId, preparedMessages.getValue(prepared.localId), codec)
             }
@@ -121,6 +132,39 @@ internal class SqlDelightChatLocalDataSource(
         mergeMessagesForChat(chatId, messages)
     }
 
+    override suspend fun storePolled(
+        chatId: String,
+        messages: List<LocalChatMessage>,
+        reading: Boolean,
+    ): List<String> = mutex.withLock {
+        ensureLoadedLocked()
+        val localId = checkNotNull(threadLocalIdsByRemoteId[chatId])
+        val thread = threadsState.value.first { it.id == chatId }
+        val existing = thread.messages.mapTo(mutableSetOf(), LocalChatMessage::id)
+        val fresh = messages.filterNot { it.id in existing }
+        if (fresh.isEmpty()) return@withLock emptyList()
+
+        val unread = fresh.unreadIds(reading)
+        val merged = mergeMessages(thread.messages, fresh)
+        val codec = codec()
+        val inserts = fresh.map { message ->
+            prepareInsert(PreparedMessageRow(newLocalId("message"), localId, message), codec)
+        }
+        val echoes = if (merged.size < thread.messages.size + fresh.size) {
+            val retained = merged.mapTo(mutableSetOf(), LocalChatMessage::id)
+            (existing - retained).mapNotNull { existingLocalMessageId(localId, it) }
+        } else emptyList()
+
+        database.transaction {
+            echoes.forEach { database.chatQueries.deleteMessageByLocalId(it) }
+            inserts.forEach { it() }
+            if (unread.isNotEmpty()) database.chatQueries.incrementUnreadCount(unread.size.toLong(), localId)
+        }
+        val updated = thread.copy(messages = merged, unreadCount = thread.unreadCount + unread.size)
+        threadsState.value = threadsState.value.map { if (it.id == chatId) updated else it }.sortForDisplay()
+        unread
+    }
+
     override suspend fun hasMessages(chatId: String): Boolean = mutex.withLock {
         ensureLoadedLocked()
         threadsState.value.firstOrNull { thread -> thread.id == chatId }?.messages?.isNotEmpty() == true
@@ -161,7 +205,7 @@ internal class SqlDelightChatLocalDataSource(
         ensureLoadedLocked()
         val localId = threadLocalIdsByRemoteId[chatId] ?: return@withLock
         database.chatQueries.markChatOpened(localId)
-        loadPersistedLocked()
+        threadsState.value = threadsState.value.map { if (it.id == chatId) it.copy(unreadCount = 0) else it }
     }
 
     override suspend fun updateChatTitle(chatId: String, title: String) = mutex.withLock {
@@ -287,23 +331,38 @@ internal class SqlDelightChatLocalDataSource(
         messages: List<PreparedMessageRow>,
         codec: LocalDatabaseCodec,
     ) {
-        database.chatQueries.deleteMessagesByThreadLocalId(threadLocalId)
-        messages.forEach { prepared ->
-            val message = prepared.message
+        val inserts = messages.map { prepareInsert(it, codec) }
+        database.transaction {
+            database.chatQueries.deleteMessagesByThreadLocalId(threadLocalId)
+            inserts.forEach { it() }
+        }
+    }
+
+    private suspend fun prepareInsert(prepared: PreparedMessageRow, codec: LocalDatabaseCodec): () -> Unit {
+        val message = prepared.message
+        val id = codec.encrypt(message.id)
+        val sender = message.sender?.let { codec.encrypt(it) }
+        val chunks = codec.encrypt(json.encodeToString(message.encryptedChunks))
+        val timestamp = codec.encrypt(message.timestamp)
+        val delivery = message.deliveryStatus?.name?.let { codec.encrypt(it) }
+        val type = codec.encrypt(message.messageType)
+        val from = message.fromUserId?.let { codec.encrypt(it) }
+        val to = message.toUserId?.let { codec.encrypt(it) }
+        return {
             database.chatQueries.insertMessage(
                 local_id = prepared.localId,
                 thread_local_id = prepared.threadLocalId,
-                remote_id_ciphertext = codec.encrypt(message.id),
-                sender_ciphertext = message.sender?.let { codec.encrypt(it) },
-                encrypted_chunks_json_ciphertext = codec.encrypt(json.encodeToString(message.encryptedChunks)),
-                timestamp_ciphertext = codec.encrypt(message.timestamp),
+                remote_id_ciphertext = id,
+                sender_ciphertext = sender,
+                encrypted_chunks_json_ciphertext = chunks,
+                timestamp_ciphertext = timestamp,
                 is_service = if (message.isService) 1L else 0L,
                 is_mine = message.isMine?.let { if (it) 1L else 0L },
-                delivery_status_ciphertext = message.deliveryStatus?.name?.let { codec.encrypt(it) },
+                delivery_status_ciphertext = delivery,
                 position = message.position,
-                message_type_ciphertext = codec.encrypt(message.messageType),
-                from_user_id_ciphertext = message.fromUserId?.let { codec.encrypt(it) },
-                to_user_id_ciphertext = message.toUserId?.let { codec.encrypt(it) },
+                message_type_ciphertext = type,
+                from_user_id_ciphertext = from,
+                to_user_id_ciphertext = to,
             )
         }
     }
@@ -339,7 +398,7 @@ internal class SqlDelightChatLocalDataSource(
     ): List<LocalChatMessage> {
         val merged = existingMessages.associateBy(LocalChatMessage::id).toMutableMap()
         incomingMessages.forEach { incoming ->
-            val matchingLocalEchoId = if (!incoming.id.isLocalEchoMessageId()) {
+            val matchingLocalEchoId = if (incoming.isMine == true && !incoming.id.isLocalEchoMessageId()) {
                 merged.values.firstOrNull { existing ->
                     existing.id.isLocalEchoMessageId() && existing.hasSameLocalEchoFingerprint(incoming)
                 }?.id

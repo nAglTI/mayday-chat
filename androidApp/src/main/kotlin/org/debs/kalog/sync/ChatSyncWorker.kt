@@ -22,11 +22,8 @@ class ChatSyncWorker(
                 return Result.success()
             }
 
-            when (val outcome = koin.get<RunBackgroundChatSyncOnceUseCase>().invoke()) {
-                is ChatSyncOutcome.Success -> {
-                    ChatNotificationPresenter(applicationContext).show(outcome)
-                    Result.success()
-                }
+            when (koin.get<RunBackgroundChatSyncOnceUseCase>().invoke()) {
+                is ChatSyncOutcome.Success -> Result.success()
                 ChatSyncOutcome.Offline -> Result.retry()
                 ChatSyncOutcome.SecureStorageLocked -> Result.success()
                 is ChatSyncOutcome.Failed -> Result.retry()

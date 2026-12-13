@@ -29,6 +29,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import kotlinx.coroutines.awaitCancellation
+import org.debs.kalog.feature.chat.data.notifications.ChatAlerts
+import org.debs.kalog.feature.chat.domain.repository.ChatRepository
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +56,31 @@ import org.debs.kalog.feature.chat.data.media.VoiceRoom
 import org.debs.kalog.feature.chat.data.remote.api.MediaHttpException
 import org.debs.kalog.feature.chat.localization.chatLocalized
 import org.koin.compose.koinInject
+
+@Composable
+private fun ReadingChat(chatId: String) {
+    if (!LocalWindowInfo.current.isWindowFocused) return
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val alerts = koinInject<ChatAlerts>()
+    val chats = koinInject<ChatRepository>()
+    LaunchedEffect(chatId, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            alerts.reading.value = chatId
+            try {
+                try {
+                    chats.markRead(chatId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@repeatOnLifecycle
+                }
+                awaitCancellation()
+            } finally {
+                alerts.reading.compareAndSet(chatId, null)
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -120,6 +149,7 @@ internal fun ChatRoomWorkspace(
         var saving by remember { mutableStateOf(false) }
         var name by remember { mutableStateOf("") }
         val drawerVisible = drawer.currentValue == DrawerValue.Open || drawer.targetValue == DrawerValue.Open || drawer.isAnimationRunning
+        if (!drawerVisible && !expanded) ReadingChat(chatId)
         BackHandler(enabled = drawerVisible || (expanded && active != null)) {
             if (drawerVisible) closePanel() else call?.expanded = false
         }

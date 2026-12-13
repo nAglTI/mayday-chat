@@ -44,6 +44,7 @@ import org.debs.kalog.feature.chat.presentation.onboarding.AccountOnboardingRout
 import org.debs.kalog.feature.chat.presentation.platform.ConfigureSystemBars
 import org.debs.kalog.feature.chat.presentation.platform.DesktopAutostartManager
 import org.debs.kalog.feature.chat.presentation.session.ChatSessionViewModel
+import org.debs.kalog.feature.chat.presentation.settings.NotificationSetup
 import org.debs.kalog.feature.chat.presentation.settings.SettingsRoute
 import org.debs.kalog.ui.theme.KalogTheme
 import org.jetbrains.compose.resources.stringResource
@@ -85,6 +86,7 @@ fun App(
         if (!accountReady) {
             AccountOnboardingRoute(onReady = { accountReady = true })
         } else {
+            NotificationSetup(appInstanceId)
             val desktopAutostartManager = koinInject<DesktopAutostartManager>()
             val appExitManager = koinInject<AppExitManager>()
             val closeChatUseCase = koinInject<CloseChatUseCase>()

@@ -36,7 +36,7 @@ internal fun RoomQuickControls(bridge: RoomSession, ui: CallUi) {
     }
     if (mode.enabled && ui.mic) HoldToTalk(bridge.talk, ui.micAllowed)
     if (ui.ended) Text(chatLocalized("Disconnected", "Связь завершена"), style = MaterialTheme.typography.labelSmall)
-    else if (ui.trust != null) Text(chatLocalized("Verification needed", "Нужна сверка ключей"), style = MaterialTheme.typography.labelSmall)
+    else if (ui.trust != null) Text(chatLocalized("Key changed", "Ключ изменился"), style = MaterialTheme.typography.labelSmall)
     if (!ui.ended) IconButton(onClick = { bridge.command("mic") }, enabled = ui.micAllowed) {
         Icon(if (ui.mic) Icons.Default.Mic else Icons.Default.MicOff,
             if (ui.mic) chatLocalized("Mute microphone", "Выключить микрофон") else chatLocalized("Enable microphone", "Включить микрофон"))

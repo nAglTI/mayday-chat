@@ -5,4 +5,9 @@
     <string name="app_lock_unavailable_message">Настройте безопасную блокировку экрана, чтобы открыть Mayday Chat.</string>
     <string name="reduced_protection_title">Блокировка устройства отключена</string>
     <string name="reduced_protection_message">Mayday Chat открыт без системной аутентификации, потому что на устройстве нет безопасной блокировки экрана. Доступ к аккаунту, импорт резервных копий, регистрация UUID и генерация ключей отключены, пока вы не настроите PIN-код, графический ключ, пароль или биометрическую разблокировку в системных настройках.</string>
+    <string name="notification_channel_chat_messages">Сообщения и приглашения</string>
+    <string name="notification_channel_chat_messages_description">Уведомления без имён и текста сообщений</string>
+    <string name="notification_channel_screen">Демонстрации экрана</string>
+    <string name="notification_channel_delivery">Фоновая доставка</string>
+    <string name="notification_delivery">Фоновая доставка сообщений включена</string>
 </resources>

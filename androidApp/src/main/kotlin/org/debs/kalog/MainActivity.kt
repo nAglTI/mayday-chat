@@ -24,11 +24,21 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import org.debs.kalog.feature.chat.presentation.platform.AndroidChatPlatformBridge
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import org.debs.kalog.feature.chat.data.notifications.ChatAlerts
+import org.debs.kalog.sync.ChatDeliveryService
 import org.debs.kalog.sync.ChatSyncScheduler
+import org.koin.core.context.GlobalContext
 
 class MainActivity : FragmentActivity() {
     private lateinit var deviceCredentialLauncher: ActivityResultLauncher<Intent>
     private lateinit var notificationPermissionLauncher: ActivityResultLauncher<String>
+    private val alerts by lazy { GlobalContext.get().get<ChatAlerts>() }
     private var contentShown = false
     private var protectedDeviceContentShown = false
 
@@ -57,7 +67,26 @@ class MainActivity : FragmentActivity() {
             }
         }
 
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                combine(alerts.accountReady, alerts.options) { ready, options ->
+                    ready && options?.background == true
+                }.distinctUntilChanged().collect { enabled ->
+                    if (enabled) ChatDeliveryService.start(this@MainActivity, alerts)
+                }
+            }
+        }
         requestStartupUnlock()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        alerts.foreground.value = contentShown && protectedDeviceContentShown
+    }
+
+    override fun onStop() {
+        alerts.foreground.value = false
+        super.onStop()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent) = RoomTalkButtons.key(event) || super.dispatchKeyEvent(event)
@@ -150,6 +179,7 @@ class MainActivity : FragmentActivity() {
         if (contentShown) return
         contentShown = true
         protectedDeviceContentShown = protectedDeviceLockAvailable
+        alerts.foreground.value = protectedDeviceLockAvailable && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         setContent {
             App(protectedDeviceLockAvailable = protectedDeviceLockAvailable)
         }

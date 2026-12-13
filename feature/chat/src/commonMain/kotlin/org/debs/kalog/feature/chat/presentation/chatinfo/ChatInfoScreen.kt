@@ -66,6 +66,7 @@ fun ChatInfoScreen(
     onParticipantClick: (String) -> Unit,
     modifier: Modifier = Modifier,
     profileApproval: @Composable () -> Unit = {},
+    notifications: @Composable () -> Unit = {},
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -88,6 +89,7 @@ fun ChatInfoScreen(
                 )
             }
 
+            if (state.type != ChatType.Self) item(key = "notifications") { notifications() }
             if (state.type == ChatType.Personal) item { profileApproval() }
             if (state.participants.isNotEmpty()) {
                 item(key = "participants-header") {

@@ -92,6 +92,8 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(16.dp))
             ProfileSettings()
             Spacer(modifier = Modifier.height(16.dp))
+            NotificationSettings()
+            Spacer(modifier = Modifier.height(16.dp))
             SettingsUuidSection(
                 currentUserId = state.currentUserId,
                 onCopyClick = onCopyUserIdClick,

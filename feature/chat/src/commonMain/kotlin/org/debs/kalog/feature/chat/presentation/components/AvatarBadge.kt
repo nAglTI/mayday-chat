@@ -66,7 +66,7 @@ fun SavedMessagesAvatar(
     }
 }
 
-private fun AvatarAccent.palette(): Pair<Color, Color> {
+internal fun AvatarAccent.palette(): Pair<Color, Color> {
     return when (this) {
         AvatarAccent.Sky -> Color(0xFF2F6A4B) to Color(0xFF7CBD96)
         AvatarAccent.Emerald -> Color(0xFF4F6D45) to Color(0xFF9FB77A)

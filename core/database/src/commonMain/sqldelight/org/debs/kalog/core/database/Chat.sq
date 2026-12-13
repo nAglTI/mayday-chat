@@ -108,6 +108,16 @@ UPDATE chat_threads
 SET unread_count = unread_count + ?
 WHERE local_id = ?;
 
+updateThreadDetails:
+UPDATE chat_threads
+SET title_ciphertext = ?,
+    subtitle_ciphertext = ?,
+    avatar_initials_ciphertext = ?,
+    avatar_accent_ciphertext = ?,
+    chat_type_ciphertext = ?,
+    invitation_status_ciphertext = ?
+WHERE local_id = ?;
+
 updateChatTitle:
 UPDATE chat_threads
 SET title_ciphertext = ?
@@ -129,6 +139,10 @@ DELETE FROM chat_sync_state;
 
 deleteAllNotificationEvents:
 DELETE FROM chat_notification_events;
+
+deleteMessageByLocalId:
+DELETE FROM chat_messages
+WHERE local_id = ?;
 
 deleteMessagesByThreadLocalId:
 DELETE FROM chat_messages

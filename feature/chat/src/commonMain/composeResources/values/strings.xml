@@ -170,6 +170,7 @@
     <string name="could_not_finish_personal_chat">Your account is registered. Choose Continue account setup to finish setting up your personal chat.</string>
     <string name="unknown_error">unknown error</string>
     <string name="send_message_failed">Could not encrypt or send the message. Nothing was sent.</string>
+    <string name="send_waiting_recipient_keys">The other person has not shared a key for this chat yet.</string>
     <string name="prepare_attachment_failed">Could not prepare or upload one or more attachments.</string>
     <string name="download_attachment_failed">Could not start downloading the attachment.</string>
     <string name="wait_attachments_upload">Wait until attachments finish uploading.</string>

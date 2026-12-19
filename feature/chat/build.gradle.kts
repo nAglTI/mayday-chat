@@ -31,11 +31,13 @@ kotlin {
     sourceSets {
         val mediaSources = project.file("src/mediaJvmMain/kotlin")
         val mls = "org.bouncycastle:bcmls-jdk18on:1.87"
+        val rnnoise = libs.versions.rnnoise.get()
         androidMain.get().kotlin.srcDir(mediaSources)
         jvmMain.get().kotlin.srcDir(mediaSources)
         androidMain.dependencies {
             implementation(mls)
             implementation("io.github.webrtc-sdk:android:150.7871.09@aar")
+            implementation("cn.enaium.rnnoise:rnnoise-kmp-jvm:$rnnoise") { isTransitive = false }
             implementation(libs.androidx.activity.compose)
             implementation(libs.androidx.core.ktx)
             implementation(libs.media3.exoplayer)
@@ -85,6 +87,9 @@ kotlin {
             }
             implementation("dev.onvoid.webrtc:webrtc-java:1.0.2") { isTransitive = false }
             runtimeOnly("dev.onvoid.webrtc:webrtc-java:1.0.2:$platform-$arch") { isTransitive = false }
+            implementation("cn.enaium.rnnoise:rnnoise-kmp-jvm:$rnnoise") { isTransitive = false }
+            val rnnoisePlatform = if (isAppleHost) "darwin" else platform
+            runtimeOnly("cn.enaium.rnnoise:rnnoise-kmp-jni-jvm-$rnnoisePlatform-$arch:$rnnoise") { isTransitive = false }
             implementation("org.openjfx:javafx-base:21.0.5:win")
             implementation("org.openjfx:javafx-graphics:21.0.5:win")
             implementation("org.openjfx:javafx-media:21.0.5:win")

@@ -46,7 +46,8 @@ internal fun AudioDeviceInfo.roomDevice(devices: List<AudioDeviceInfo>, label: S
     return RoomDevice(key, label)
 }
 
-internal class AndroidMicrophone(private val device: AudioDeviceInfo?, suppressNoise: Boolean) : MicrophoneInput {
+internal class AndroidMicrophone(private val device: AudioDeviceInfo?, filters: MicrophoneFilters) : MicrophoneInput {
+    val echoCancelled: Boolean
     val noiseSuppressed: Boolean
     private val record: AudioRecord
     private val effects = mutableListOf<AudioEffect>()
@@ -66,27 +67,24 @@ internal class AndroidMicrophone(private val device: AudioDeviceInfo?, suppressN
                     else MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER
                 record.setPreferredMicrophoneDirection(direction)
             }
-            if (AcousticEchoCanceler.isAvailable()) enableEffect { AcousticEchoCanceler.create(record.audioSessionId) }
-            noiseSuppressed = try {
-                if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId)?.let { effect ->
-                    effects += effect
-                    effect.setEnabled(suppressNoise)
-                    effect.enabled
-                } == true else false
-            } catch (_: RuntimeException) { false }
+            echoCancelled = configureEffect(filters.echoCancellation) {
+                if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null
+            }
+            noiseSuppressed = configureEffect(filters.noise == NoiseMode.SIMPLE) {
+                if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null
+            }
             record.startRecording()
             check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
         } catch (e: Throwable) { release(); throw e }
     }
 
-    private fun enableEffect(create: () -> AudioEffect?) {
-        try {
-            create()?.let { effect ->
-                effects += effect
-                effect.setEnabled(true)
-            }
-        } catch (_: RuntimeException) { }
-    }
+    private fun configureEffect(enabled: Boolean, create: () -> AudioEffect?): Boolean = try {
+        create()?.let { effect ->
+            effects += effect
+            effect.setEnabled(enabled)
+            effect.enabled
+        } == true
+    } catch (_: RuntimeException) { false }
 
     private fun release() {
         try { effects.forEach { it.release() } } finally { record.release() }

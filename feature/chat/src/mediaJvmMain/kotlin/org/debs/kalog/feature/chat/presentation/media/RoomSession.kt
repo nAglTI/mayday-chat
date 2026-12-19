@@ -34,7 +34,8 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
     val microphoneLevel get() = rtc.microphone.level
     val talk get() = rtc.microphone.talk
     private val talkPreference get() = rtc.microphonePreferenceKey + ".pushToTalk"
-    private val noisePreference get() = rtc.microphonePreferenceKey + ".noiseSuppression"
+    private val noisePreference get() = rtc.microphonePreferenceKey + ".noiseMode"
+    private val echoPreference get() = rtc.microphonePreferenceKey + ".echoCancellation"
     val expand = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val reconnect = CompletableDeferred<Unit>()
     private val frames = RoomFrames()
@@ -103,10 +104,16 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
                             microphoneNotice = tr("Could not read the microphone preference.", "Не удалось прочитать выбор микрофона.")
                         }
                     }
-                    try { rtc.microphone.noiseSuppression = preferences.getBoolean(noisePreference) }
+                    try {
+                        val saved = preferences.getStringOrNull(noisePreference)
+                        val mode = NoiseMode.entries.firstOrNull { it.name == saved }
+                            ?: if (preferences.getBoolean(rtc.microphonePreferenceKey + ".noiseSuppression", true))
+                                NoiseMode.SIMPLE else NoiseMode.OFF
+                        rtc.microphone.filters = MicrophoneFilters(mode, preferences.getBoolean(echoPreference, true))
+                    }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) {
-                        microphoneNotice = tr("Could not read the noise suppression setting.", "Не удалось прочитать настройку шумоподавления.")
+                        microphoneNotice = tr("Could not read microphone settings.", "Не удалось прочитать настройки микрофона.")
                     }
                     val key = rtc.outputPreferenceKey
                     if (!closed.get() && key != null && deviceIds[2] == null) {
@@ -420,7 +427,7 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
             self = people.firstOrNull { it.str("session") == session }?.str("user").orEmpty(), canRekey = active,
             warning = active && warning, tiles = tiles, devices = deviceNames, deviceChoices = devices,
             outputNotice = outputNotice, microphoneNotice = microphoneNotice, checkingMicrophone = microphoneCheck != null,
-            noiseSuppression = rtc.microphone.noiseSuppression.takeIf { state.isNotEmpty() },
+            microphoneFilters = rtc.microphone.filters.takeIf { state.isNotEmpty() },
             rawMicrophoneCheck = microphoneCheck != null && rtc.microphone.monitoring && rtc.noiseSuppressionOnSend,
             selectedDevices = deviceIds.indices.map(::deviceIndex), stats = if (diagnosticsVisible) listOf(states.first.ifEmpty { "—" }, states.second.ifEmpty { "—" },
                 if (active) installed.toString() else "—", frames.accepted.toString(), frames.rejected.toString()) + metrics else emptyList())
@@ -465,14 +472,22 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
         }
     }
 
-    fun setNoiseSuppression(enabled: Boolean) = action {
-        if (state.isEmpty() || enabled == rtc.microphone.noiseSuppression) return@action
-        rtc.microphone.noiseSuppression = enabled
+    fun setNoiseMode(mode: NoiseMode) = changeFilters { it.copy(noise = mode) }
+
+    fun setEchoCancellation(enabled: Boolean) = changeFilters { it.copy(echoCancellation = enabled) }
+
+    private fun changeFilters(change: (MicrophoneFilters) -> MicrophoneFilters) = action {
+        val before = rtc.microphone.filters
+        val next = change(before)
+        if (state.isEmpty() || before == next) return@action
+        rtc.microphone.filters = next
         microphoneNotice = ""
-        try { preferences.putBoolean(noisePreference, enabled) }
-        catch (e: CancellationException) { throw e }
+        try {
+            if (next.noise != before.noise) preferences.putString(noisePreference, next.noise.name)
+            if (next.echoCancellation != before.echoCancellation) preferences.putBoolean(echoPreference, next.echoCancellation)
+        } catch (e: CancellationException) { throw e }
         catch (_: Exception) {
-            microphoneNotice = tr("Could not save noise suppression for the next call.", "Не удалось сохранить шумоподавление для следующего звонка.")
+            microphoneNotice = tr("Could not save microphone settings.", "Не удалось сохранить настройки микрофона.")
         }
 
         val check = microphoneCheck
@@ -655,6 +670,8 @@ internal class RoomSession(private val controller: NativeRoomCall, private val r
     }
 
     private fun microphoneError(e: Throwable) = when (e) {
+        is NoiseModelUnavailable -> tr("AI filter unavailable. Select basic noise suppression.",
+            "Фильтр с ИИ недоступен. Выберите простое шумоподавление.")
         is NoSuchElementException, is IllegalArgumentException -> tr("Selected microphone unavailable. Choose an available input in call settings.",
             "Выбранный микрофон недоступен. Выберите другой в настройках звонка.")
         is SecurityException -> tr("Microphone access was denied by the system.", "Система запретила доступ к микрофону.")

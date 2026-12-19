@@ -33,7 +33,7 @@ internal data class CallUi(
     @Transient val outputNotice: String = "",
     @Transient val microphoneNotice: String = "",
     @Transient val checkingMicrophone: Boolean = false,
-    @Transient val noiseSuppression: Boolean? = null,
+    @Transient val microphoneFilters: MicrophoneFilters? = null,
     @Transient val rawMicrophoneCheck: Boolean = false,
     val selectedDevices: List<Int> = emptyList(),
     val stats: List<String> = emptyList(),

@@ -37,6 +37,7 @@ internal class AndroidRtc(private val context: Context, private val permission: 
     val talkInput = AndroidTalkInput(context)
     override val microphone = LocalMicrophone(talkInput)
     private val outgoing = AndroidRoomMicrophoneFrames()
+    @Volatile private var echoCancellationOnSend = false
     @Volatile override var noiseSuppressionOnSend = false
         private set
 
@@ -44,7 +45,11 @@ internal class AndroidRtc(private val context: Context, private val permission: 
         val active = enabled && microphone.capturingForRoom
         if (active && tracks[0] == null) {
             val source = factory.createAudioSource(MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", echoCancellationOnSend.toString()))
                 mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", noiseSuppressionOnSend.toString()))
+                if (microphone.filters.noise == NoiseMode.AI) {
+                    mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "false"))
+                }
             })
             val track = try { factory.createAudioTrack(UUID.randomUUID().toString(), source) }
             catch (e: Throwable) { source.dispose(); throw e }
@@ -55,7 +60,8 @@ internal class AndroidRtc(private val context: Context, private val permission: 
     }
 
     private val adm = JavaAudioDeviceModule.builder(context)
-        .setInputSampleRate(microphoneRate).setUseStereoInput(false).setUseHardwareNoiseSuppressor(false)
+        .setInputSampleRate(microphoneRate).setUseStereoInput(false)
+        .setUseHardwareAcousticEchoCanceler(false).setUseHardwareNoiseSuppressor(false)
         .setAudioBufferCallback { buffer, encoding, channels, rate, _, _ -> outgoing.supply(buffer, encoding, channels, rate, microphone.talk::permitsAudio) }
         .createAudioDeviceModule().apply { setAudioRecordEnabled(false) }
     val factory: PeerConnectionFactory = PeerConnectionFactory.builder().setAudioDeviceModule(adm)
@@ -123,9 +129,12 @@ internal class AndroidRtc(private val context: Context, private val permission: 
 
     private fun microphoneInput(index: Int): () -> MicrophoneInput {
         val device = if (index == 0) null else inputs.getOrNull(index - 1)?.first ?: throw NoSuchElementException()
-        val suppressNoise = microphone.noiseSuppression
+        val filters = microphone.filters
         return {
-            AndroidMicrophone(device, suppressNoise).also { noiseSuppressionOnSend = suppressNoise && !it.noiseSuppressed }
+            AndroidMicrophone(device, filters).also {
+                echoCancellationOnSend = filters.echoCancellation && !it.echoCancelled
+                noiseSuppressionOnSend = filters.noise == NoiseMode.SIMPLE && !it.noiseSuppressed
+            }
         }
     }
 
@@ -182,6 +191,7 @@ internal class AndroidRtc(private val context: Context, private val permission: 
         if (slot == 0) {
             outgoing.clear()
             microphone.close()
+            echoCancellationOnSend = false
             noiseSuppressionOnSend = false
         }
         tracks[slot]?.setEnabled(false)

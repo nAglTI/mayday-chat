@@ -34,7 +34,7 @@ internal class LocalMicrophone(input: RoomTalkInput) : AutoCloseable {
     val talk = PushToTalk(input)
     private val voice = MutableStateFlow(0f)
     val level = voice.asStateFlow()
-    var noiseSuppression = false
+    var filters = MicrophoneFilters()
     @Volatile private var running = false
     val monitoring get() = running && !capturingForRoom
     @Volatile var capturingForRoom = false
@@ -51,9 +51,12 @@ internal class LocalMicrophone(input: RoomTalkInput) : AutoCloseable {
         running = true
         talk.arm(capturingForRoom)
         val opened = CompletableDeferred<Unit>()
+        val noise = filters.noise
         thread = Thread({
             val frame = ByteArray(microphoneBytes)
+            var speech: SpeechFilter? = null
             try {
+                if (noise != NoiseMode.OFF) speech = SpeechFilter(noise)
                 input().use { source ->
                     output?.invoke().use { monitor ->
                         opened.complete(Unit)
@@ -65,6 +68,7 @@ internal class LocalMicrophone(input: RoomTalkInput) : AutoCloseable {
                         while (running) {
                             val open = monitor != null || talk.permitsAudio()
                             if (open && !previouslyOpen) {
+                                speech?.reset()
                                 source.discardQueued()
                                 offset = 0
                                 lastRead = System.nanoTime()
@@ -99,6 +103,7 @@ internal class LocalMicrophone(input: RoomTalkInput) : AutoCloseable {
                             if (offset != frame.size || !running) continue
                             offset = 0
                             source.processFrame(frame)
+                            speech?.process(frame)
                             var energy = 0L
                             for (i in frame.indices step 2) {
                                 val pcm = (frame[i].toInt() and 255) or (frame[i + 1].toInt() shl 8)
@@ -125,6 +130,7 @@ internal class LocalMicrophone(input: RoomTalkInput) : AutoCloseable {
                 talk.arm(false)
                 frame.fill(0)
                 voice.value = 0f
+                speech?.close()
             }
         }, "Mayday microphone").apply { isDaemon = true }
         try {

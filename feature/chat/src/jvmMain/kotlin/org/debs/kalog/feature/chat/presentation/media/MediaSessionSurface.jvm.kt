@@ -68,12 +68,13 @@ internal class DesktopRtc(private val displayLabel: String, private val windowLa
                 tracks[0] = track
                 track.addTrackEndedListener { if (tracks[0] === track) onCaptureEnded(0) }
             }
+            if (microphoneRoute !== route) audio.refreshProcessing()
             microphoneRoute = route
         } else if (microphoneRoute === route) microphoneRoute = null
     }
 
     override suspend fun startMicrophoneCheck(input: Int, output: Int) {
-        microphone.start(audio.input(input, microphone.noiseSuppression), audio.monitor(output), null) { onCaptureEnded(0) }
+        microphone.start(audio.input(input, microphone.filters), audio.monitor(output, microphone.filters.echoCancellation), null) { onCaptureEnded(0) }
     }
 
     override fun devices(): List<List<RoomDevice>> {
@@ -106,7 +107,7 @@ internal class DesktopRtc(private val displayLabel: String, private val windowLa
         try {
             when (slot) {
                 0 -> {
-                    microphone.start(audio.input(device, microphone.noiseSuppression), null, { frame ->
+                    microphone.start(audio.input(device, microphone.filters), null, { frame ->
                         val route = microphoneRoute
                         if (route != null && route.live && route.canSend(0)) {
                             (sources[0] as? CustomAudioSource)?.pushAudio(frame, 16, microphoneRate, 1, microphoneFrames)

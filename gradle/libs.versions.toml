@@ -29,6 +29,7 @@ material-icons = "1.7.3"
 material3 = "1.10.0-alpha05"
 media3 = "1.10.0"
 multiplatform-settings = "1.2.0"
+rnnoise = "1.0.2"
 sqldelight = "2.2.1"
 uiTooling = "1.10.4"
 

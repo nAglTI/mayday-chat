@@ -3,8 +3,11 @@ package org.debs.kalog.feature.chat.presentation.media
 import dev.onvoid.webrtc.media.audio.AudioConverter
 import dev.onvoid.webrtc.media.audio.AudioDevice
 import dev.onvoid.webrtc.media.audio.AudioDeviceModule
+import dev.onvoid.webrtc.media.audio.AudioProcessing
+import dev.onvoid.webrtc.media.audio.AudioProcessingStreamConfig
 
-internal class MicrophonePlayback(device: AudioDevice) : MicrophoneOutput {
+internal class MicrophonePlayback(device: AudioDevice, private val echo: AudioProcessing?) : MicrophoneOutput {
+    private val format = AudioProcessingStreamConfig(microphoneRate, 1)
     private val module = AudioDeviceModule()
     private val buffers = Array(4) { ByteArray(microphoneBytes) }
     private var head = 0
@@ -37,6 +40,7 @@ internal class MicrophonePlayback(device: AudioDevice) : MicrophoneOutput {
         out.fill(0)
         if (count == 0 || frames != rate / 100 || out.size < frames * channels * 2) return frames
         val frame = buffers[head]
+        if (echo != null && echo.processReverseStream(frame, format, format, frame) != 0) frame.fill(0)
         if (rate == microphoneRate && channels == 1) frame.copyInto(out)
         else {
             if (rate != this.rate || channels != this.channels) {

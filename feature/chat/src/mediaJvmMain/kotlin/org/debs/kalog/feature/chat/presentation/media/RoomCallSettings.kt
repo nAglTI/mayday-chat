@@ -6,6 +6,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
@@ -74,8 +75,9 @@ internal fun RoomCallSettings(
                             choices, ui.selectedDevices.getOrNull(slot) ?: 0, enabled = !checking && !ui.checkingMicrophone,
                         ) { device -> bridge.command("input", buildJsonObject { put("slot", slot); put("device", device.id) }) }
                     }
-                    CallSwitch(chatLocalized("Microphone noise suppression", "Шумоподавление микрофона"),
-                        ui.noiseSuppression, bridge::setNoiseSuppression)
+                    NoiseModePicker(ui.microphoneFilters?.noise, bridge::setNoiseMode)
+                    CallSwitch(chatLocalized("Echo cancellation", "Подавление эха"),
+                        ui.microphoneFilters?.echoCancellation, bridge::setEchoCancellation)
                     OutlinedButton(onClick = { checking = !checking },
                         enabled = checking || (ui.micAllowed && ui.deviceChoices.isNotEmpty())) {
                         Text(when {
@@ -93,8 +95,8 @@ internal fun RoomCallSettings(
                         }
                     }
                     if (ui.rawMicrophoneCheck) Text(chatLocalized(
-                        "This check plays the original audio. WebRTC filters your voice when sending it to the room.",
-                        "При проверке слышен исходный звук. WebRTC применяет шумоподавление при отправке голоса в комнату."),
+                        "WebRTC noise suppression is only available when sending audio to the room.",
+                        "Шумоподавление WebRTC на этом устройстве работает только при передаче в комнату."),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (ui.microphoneNotice.isNotEmpty()) Text(ui.microphoneNotice, color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium)
@@ -167,6 +169,34 @@ internal fun CallSwitch(label: String, checked: Boolean?, change: (Boolean) -> U
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Switch(checked = checked == true, onCheckedChange = null, enabled = checked != null)
+    }
+}
+
+@Composable
+private fun NoiseModePicker(mode: NoiseMode?, select: (NoiseMode) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val labels = mapOf(
+        NoiseMode.OFF to chatLocalized("Off", "Выкл."),
+        NoiseMode.SIMPLE to chatLocalized("Basic", "Простое"),
+        NoiseMode.AI to chatLocalized("AI", "С ИИ"),
+    )
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(chatLocalized("Noise suppression", "Шумоподавление"), Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium)
+        Box {
+            OutlinedButton(onClick = { open = true }, enabled = mode != null, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(labels[mode] ?: "—")
+                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                labels.forEach { (value, label) ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = { open = false; select(value) },
+                        trailingIcon = { if (mode == value) Icon(Icons.Default.Check, null, Modifier.size(16.dp)) })
+                }
+            }
+        }
     }
 }
 

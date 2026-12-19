@@ -9,24 +9,35 @@ import javax.sound.sampled.DataLine
 import javax.sound.sampled.Mixer
 import javax.sound.sampled.TargetDataLine
 
-internal class DesktopNoiseSuppressor(private val input: MicrophoneInput) : MicrophoneInput by input {
+private const val estimatedAudioDelayMs = 50
+
+internal class DesktopProcessedInput(
+    private val input: MicrophoneInput,
+    private val processing: AudioProcessing,
+    private val filters: MicrophoneFilters,
+    private val audioRevision: () -> Long,
+) : MicrophoneInput by input {
     private val format = AudioProcessingStreamConfig(microphoneRate, 1)
-    private var processor: AudioProcessing? = null
+    private var configured = -1L
+    private val config = AudioProcessingConfig().apply {
+        echoCanceller.enabled = filters.echoCancellation
+        noiseSuppression.enabled = filters.noise == NoiseMode.SIMPLE
+        noiseSuppression.level = AudioProcessingConfig.NoiseSuppression.Level.MODERATE
+    }
 
     override fun processFrame(frame: ByteArray) {
-        val active = processor ?: AudioProcessing().also {
-            processor = it
-            it.applyConfig(AudioProcessingConfig().apply {
-                noiseSuppression.enabled = true
-                noiseSuppression.level = AudioProcessingConfig.NoiseSuppression.Level.MODERATE
-            })
+        val revision = audioRevision()
+        if (configured != revision) {
+            processing.applyConfig(config)
+            configured = revision
         }
-        check(active.processStream(frame, format, format, frame) == 0)
+        if (filters.echoCancellation) processing.setStreamDelayMs(estimatedAudioDelayMs)
+        check(processing.processStream(frame, format, format, frame) == 0)
     }
 
     private fun reset() {
-        processor?.dispose()
-        processor = null
+        if (configured >= 0) processing.applyConfig(AudioProcessingConfig())
+        configured = -1L
     }
 
     override fun discardQueued() {

@@ -23,8 +23,23 @@ kotlin {
     }
 }
 
+val rnnoiseNative by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
+val prepareRnnoiseJni by tasks.registering(Sync::class) {
+    from(zipTree(rnnoiseNative.elements.map { it.single().asFile })) {
+        include("jni/*/librnnoise_jni.so")
+        eachFile { path = path.removePrefix("jni/") }
+        includeEmptyDirs = false
+    }
+    into(layout.buildDirectory.dir("generated/rnnoise/jniLibs"))
+}
+
 android {
     namespace = "org.debs.kalog"
+    sourceSets.getByName("main").jniLibs.srcDir(prepareRnnoiseJni)
     compileSdk = libs.versions.android.compileSdk.get().toInt()
 
     ndkVersion = "30.0.16248370"
@@ -62,6 +77,7 @@ android {
 
 androidComponents {
     onVariants { variant ->
+        variant.lifecycleTasks.registerPreBuild(prepareRnnoiseJni)
         variant.outputs.forEach { output ->
             val variantOutput = output as VariantOutputImpl
             variantOutput.outputFileName.set(
@@ -78,6 +94,7 @@ androidComponents {
 }
 
 dependencies {
+    rnnoiseNative("cn.enaium.rnnoise:rnnoise-kmp-android:${libs.versions.rnnoise.get()}@aar")
     coreLibraryDesugaring(libs.desugar.jdk)
     implementation(projects.composeApp)
     implementation(projects.feature.chat)
